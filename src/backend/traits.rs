@@ -241,6 +241,19 @@ pub trait ArchCodegen {
         panic!("segment override stores only supported on x86");
     }
 
+    /// Load the 128-bit value whose low and high 64 bits are `lo` and `hi`
+    /// into the accumulator pair, and return true; a backend that cannot
+    /// returns false and nothing is fused (see generation.rs,
+    /// build_wide_pack_map).
+    fn emit_i128_from_halves(&mut self, _lo: &Operand, _hi: &Operand) -> bool {
+        false
+    }
+
+    /// Whether emit_i128_from_halves is implemented.
+    fn supports_i128_from_halves(&self) -> bool {
+        false
+    }
+
     /// Whether this backend supports folding GlobalAddr + Load/Store into a
     /// single PC-relative memory access (e.g., `symbol(%rip)` on x86-64).
     /// Returns false by default; x86-64 returns true.

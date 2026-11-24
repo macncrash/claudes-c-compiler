@@ -2246,6 +2246,17 @@ impl ArchCodegen for ArmCodegen {
     fn state(&mut self) -> &mut CodegenState { &mut self.state }
     fn state_ref(&self) -> &CodegenState { &self.state }
 
+    fn supports_i128_from_halves(&self) -> bool {
+        true
+    }
+
+    fn emit_i128_from_halves(&mut self, lo: &Operand, hi: &Operand) -> bool {
+        self.operand_to_x0(hi);
+        self.state.emit("    mov x1, x0");
+        self.operand_to_x0(lo);
+        true
+    }
+
     fn before_instruction(&mut self, inst: &Instruction) -> bool {
         if let Instruction::Store { val: Operand::Value(v), ptr, .. } = inst {
             if self.param_restores.contains(&(ptr.0, v.0)) {

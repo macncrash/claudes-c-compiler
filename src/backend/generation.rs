@@ -13,6 +13,7 @@ use crate::ir::reexports::{
     BasicBlock,
     GlobalInit,
     Instruction,
+    IrBinOp,
     IrConst,
     IrFunction,
     IrModule,
@@ -37,6 +38,88 @@ pub(super) struct GepFoldInfo {
     pub(super) base: Value,
     /// The constant byte offset to add to the base address.
     pub(super) offset: i64,
+}
+
+/// A struct of 9 to 16 bytes is returned as one 128-bit value that the
+/// lowering builds as `(zext(hi) << 64) | zext(lo)`: two widenings, a shift
+/// and an or, each a 16-byte stack temporary in the accumulator model. Where
+/// those four instructions are consecutive in a block and feed nothing else,
+/// the or is emitted as "lo and hi into the accumulator pair" and the other
+/// three are skipped. Consecutive, so that `lo` and `hi` are read where
+/// liveness last saw them used: nothing defined in between can have taken
+/// their register or slot (128-bit values never get registers, and a skipped
+/// one is never written).
+///
+/// Returns (or dest -> (lo, hi), dests to skip).
+fn build_wide_pack_map(func: &IrFunction, use_counts: &[u32]) -> (FxHashMap<u32, (Operand, Operand)>, FxHashSet<u32>) {
+    let mut packs = FxHashMap::default();
+    let mut skip = FxHashSet::default();
+    let wide = |ty: IrType| matches!(ty, IrType::I128 | IrType::U128);
+    let once = |v: &Value| use_counts.get(v.0 as usize) == Some(&1);
+    // A 64-bit value zero-extended to 128 bits: (dest, source).
+    let ext = |inst: &Instruction| match inst {
+        Instruction::Cast { dest, src, from_ty, to_ty }
+            if wide(*to_ty) && matches!(from_ty, IrType::U64 | IrType::Ptr) => Some((*dest, *src)),
+        _ => None,
+    };
+    for block in &func.blocks {
+        let insts = &block.instructions;
+        for i in 1..insts.len() {
+            let Instruction::BinOp { dest, op: IrBinOp::Or, lhs, rhs, ty } = &insts[i] else { continue };
+            if !wide(*ty) {
+                continue;
+            }
+            // One operand is the low half and the other the high half; each
+            // is a constant with the other half zero, or comes from the
+            // instructions just before the or: ext(lo), or ext(hi) and its
+            // shift by 64. `feeders` are those instructions' results.
+            let mut feeders: Vec<Value> = Vec::new();
+            let (mut lo, mut hi): (Option<Operand>, Option<Operand>) = (None, None);
+            let prev = &insts[i.saturating_sub(3)..i];
+            for op in [lhs, rhs] {
+                match op {
+                    Operand::Const(IrConst::I128(c)) => {
+                        let c = *c as u128;
+                        if c as u64 == 0 {
+                            hi = Some(Operand::Const(IrConst::I64((c >> 64) as u64 as i64)));
+                        } else if c >> 64 == 0 {
+                            lo = Some(Operand::Const(IrConst::I64(c as u64 as i64)));
+                        }
+                    }
+                    Operand::Value(v) => {
+                        if let Some((_, src)) = prev.iter().filter_map(ext).find(|(d, _)| d == v) {
+                            lo = Some(src);
+                            feeders.push(*v);
+                            continue;
+                        }
+                        let shl = prev.iter().find_map(|p| match p {
+                            Instruction::BinOp { dest: d, op: IrBinOp::Shl, lhs: Operand::Value(x), rhs: Operand::Const(k), ty }
+                                if wide(*ty) && k.to_i64() == Some(64) && d == v => Some(*x),
+                            _ => None,
+                        });
+                        if let Some((x, src)) = shl.and_then(|x| prev.iter().filter_map(ext).find(|(d, _)| *d == x)) {
+                            hi = Some(src);
+                            feeders.push(*v);
+                            feeders.push(x);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let (Some(lo), Some(hi)) = (lo, hi) else { continue };
+            feeders.sort_unstable_by_key(|v| v.0);
+            feeders.dedup();
+            // Used once each, and exactly the instructions before the or.
+            let n = feeders.len();
+            if n == 0 || n > i || !feeders.iter().all(once)
+                || !insts[i - n..i].iter().all(|p| p.dest().is_some_and(|d| feeders.contains(&d))) {
+                continue;
+            }
+            packs.insert(dest.0, (lo, hi));
+            skip.extend(feeders.iter().map(|v| v.0));
+        }
+    }
+    (packs, skip)
 }
 
 /// Build a map of GEP destinations that can be folded into Load/Store instructions.
@@ -947,6 +1030,13 @@ fn generate_function(cg: &mut dyn ArchCodegen, func: &IrFunction, source_mgr: Op
         FxHashSet::default()
     };
 
+    // Pre-scan: 128-bit values assembled from two 64-bit halves.
+    let (wide_packs, wide_pack_skips) = if cg.supports_i128_from_halves() {
+        build_wide_pack_map(func, &value_use_counts)
+    } else {
+        (FxHashMap::default(), FxHashSet::default())
+    };
+
     // Debug info state: track last emitted file/line to suppress redundant .loc directives.
     let emit_debug = cg.state_ref().debug_info && source_mgr.is_some() && !file_table.is_empty();
     let mut last_debug_file: u32 = 0;
@@ -975,6 +1065,17 @@ fn generate_function(cg: &mut dyn ArchCodegen, func: &IrFunction, source_mgr: Op
             }
             if cg.before_instruction(inst) {
                 continue;
+            }
+            if let Some(dest) = inst.dest() {
+                if wide_pack_skips.contains(&dest.0) {
+                    continue;
+                }
+                if let Some((lo, hi)) = wide_packs.get(&dest.0) {
+                    if cg.emit_i128_from_halves(lo, hi) {
+                        cg.emit_i128_store_result(&dest);
+                        continue;
+                    }
+                }
             }
             // Skip GEP instructions whose offset has been folded into Load/Store.
             // Safe to skip when:
