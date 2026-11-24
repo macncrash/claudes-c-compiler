@@ -67,6 +67,7 @@
 //! - select Const(0), a, b => b (constant false condition)
 //! - select Const(nonzero), a, b => a (constant true condition)
 
+use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::types::IrType;
 use crate::ir::reexports::{
     Instruction,
@@ -281,7 +282,98 @@ pub(crate) fn simplify_function(func: &mut IrFunction) -> usize {
             }
         }
     }
-    total + fold_fabs_below_zero(func, max_id) + fold_range_checks(func)
+    total + fold_fabs_below_zero(func, max_id) + fold_range_checks(func) + fold_wide_halves(func)
+}
+
+/// How a 128-bit value was built, as far as its two halves go.
+enum WideDef {
+    /// A 64-bit value widened (sign-extended if `signed`).
+    Ext { src: Operand, signed: bool },
+    Or(Operand, Operand),
+    /// `x << 64` and `x >> 64` (logical).
+    Shl64(Operand),
+    LShr64(Operand),
+}
+
+/// One 64-bit half of a 128-bit value.
+#[derive(Clone, Copy)]
+enum Half {
+    Zero,
+    Val(Operand),
+}
+
+fn wide_half(op: &Operand, high: bool, defs: &FxHashMap<u32, WideDef>, depth: u32) -> Option<Half> {
+    let Operand::Value(v) = op else { return None };
+    if depth > 8 {
+        return None;
+    }
+    match defs.get(&v.0)? {
+        WideDef::Ext { src, signed } => match (high, *signed) {
+            (false, _) => Some(Half::Val(*src)),
+            (true, false) => Some(Half::Zero),
+            (true, true) => None,
+        },
+        WideDef::Or(a, b) => match (wide_half(a, high, defs, depth + 1)?, wide_half(b, high, defs, depth + 1)?) {
+            (Half::Zero, x) | (x, Half::Zero) => Some(x),
+            _ => None,
+        },
+        WideDef::Shl64(a) => if high { wide_half(a, false, defs, depth + 1) } else { Some(Half::Zero) },
+        WideDef::LShr64(a) => if high { Some(Half::Zero) } else { wide_half(a, true, defs, depth + 1) },
+    }
+}
+
+/// A struct of 9 to 16 bytes travels through a call as one 128-bit value,
+/// `(hi << 64) | lo`, and is taken apart again with a truncation and a
+/// shift. Once the call is inlined both ends are in one function: the
+/// truncations read `lo` and `hi` directly and the 128-bit arithmetic is dead.
+fn fold_wide_halves(func: &mut IrFunction) -> usize {
+    let wide = |ty: IrType| matches!(ty, IrType::I128 | IrType::U128);
+    let word = |ty: IrType| ty.size() == 8 && (ty.is_integer() || ty == IrType::Ptr);
+    let mut defs: FxHashMap<u32, WideDef> = FxHashMap::default();
+    let mut seen: FxHashSet<u32> = FxHashSet::default();
+    let mut any_narrowing = false;
+    for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+        let Some(dest) = inst.dest() else { continue };
+        // Not in SSA form any more: a value defined twice has no one definition.
+        if !seen.insert(dest.0) {
+            defs.remove(&dest.0);
+            continue;
+        }
+        let def = match inst {
+            Instruction::Cast { src, from_ty, to_ty, .. } if wide(*to_ty) && word(*from_ty) =>
+                WideDef::Ext { src: *src, signed: from_ty.is_signed() },
+            Instruction::Cast { from_ty, to_ty, .. } if wide(*from_ty) && word(*to_ty) => {
+                any_narrowing = true;
+                continue;
+            }
+            Instruction::BinOp { op: IrBinOp::Or, lhs, rhs, ty, .. } if wide(*ty) => WideDef::Or(*lhs, *rhs),
+            Instruction::BinOp { op, lhs, rhs: Operand::Const(k), ty, .. }
+                if wide(*ty) && matches!(op, IrBinOp::Shl | IrBinOp::LShr) && k.to_i64() == Some(64) =>
+                if *op == IrBinOp::Shl { WideDef::Shl64(*lhs) } else { WideDef::LShr64(*lhs) },
+            _ => continue,
+        };
+        defs.insert(dest.0, def);
+    }
+    if !any_narrowing || defs.is_empty() {
+        return 0;
+    }
+    let mut changed = 0;
+    for block in &mut func.blocks {
+        for inst in &mut block.instructions {
+            let Instruction::Cast { dest, src, from_ty, to_ty } = inst else { continue };
+            if !(wide(*from_ty) && word(*to_ty)) {
+                continue;
+            }
+            let Some(half) = wide_half(src, false, &defs, 0) else { continue };
+            let src = match half {
+                Half::Zero => Operand::Const(IrConst::I64(0)),
+                Half::Val(op) => op,
+            };
+            *inst = Instruction::Copy { dest: *dest, src };
+            changed += 1;
+        }
+    }
+    changed
 }
 
 /// One side of a range check on x, read as the check's "inside" condition:

@@ -400,7 +400,12 @@ pub(crate) fn run_passes(module: &mut IrModule, _opt_level: u32, target: crate::
     // promoted (see sroa.rs). Little-endian targets only.
     if matches!(target, crate::backend::Target::Aarch64 | crate::backend::Target::X86_64) && !disabled.contains("sroa") {
         for func in module.functions.iter_mut().filter(|f| !f.is_declaration) {
-            if sroa::split_function(func) > 0 {
+            // More than once: a local copied whole into another is split
+            // after the one it is copied to.
+            for _ in 0..8 {
+                if sroa::split_function(func) == 0 {
+                    break;
+                }
                 crate::ir::mem2reg::promote_function_allocas(func);
             }
         }

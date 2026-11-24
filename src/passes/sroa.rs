@@ -60,7 +60,10 @@ fn int_type(size: usize) -> IrType {
 pub(crate) fn split_function(func: &mut IrFunction) -> usize {
     let params: FxHashSet<u32> = func.param_alloca_values.iter().map(|v| v.0).collect();
     let mut sizes: FxHashMap<u32, usize> = FxHashMap::default();
-    for inst in func.blocks.first().map(|b| b.instructions.as_slice()).unwrap_or(&[]) {
+    // In any block, as mem2reg takes them: the temporary a struct call
+    // result is stored to is created at the call, and inlining a callee
+    // ahead of it leaves that outside the entry block.
+    for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
         if let Instruction::Alloca { dest, size, volatile: false, .. } = inst {
             if *size <= MAX_SIZE && !params.contains(&dest.0) {
                 sizes.insert(dest.0, *size);
@@ -161,9 +164,17 @@ pub(crate) fn split_function(func: &mut IrFunction) -> usize {
                 Instruction::Memcpy { dest, src, size } => {
                     let (d, s) = (addr.get(&dest.0).copied(), addr.get(&src.0).copied());
                     match (d, s) {
-                        (Some((a, _)), Some((b, _))) => {
-                            bad.insert(a);
+                        // Between two candidates: the source stays whole
+                        // this time and the destination is split as for a
+                        // copy from anywhere else. The copy then reads the
+                        // source in pieces, so the next round can split it.
+                        (Some((a, k)), Some((b, _))) => {
                             bad.insert(b);
+                            if a == b || k != 0 || *size != sizes[&a] {
+                                bad.insert(a);
+                            } else {
+                                copied.insert(a);
+                            }
                         }
                         (Some((a, k)), None) | (None, Some((a, k))) => {
                             if k != 0 || *size != sizes[&a] {
@@ -386,6 +397,11 @@ fn plan(list: &[Access], size: usize, copied: bool) -> Option<Vec<(usize, usize,
                 // Integers of one size are one field; anything else mixed
                 // (a float read as its bits) is not.
                 Some(t) if t.is_integer() && x.ty.is_integer() => {}
+                // A pointer and an integer of its size are the same bits
+                // in the same kind of register (a slice returned in two
+                // registers is stored as two integers and read back as a
+                // pointer and a length).
+                Some(t) if (t.is_integer() || t == IrType::Ptr) && (x.ty.is_integer() || x.ty == IrType::Ptr) => {}
                 Some(_) => return None,
             }
         }
