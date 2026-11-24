@@ -273,6 +273,15 @@ fn run_inline_phase(module: &mut IrModule, disabled: &str) {
     if !disabled.contains("local_bytes") {
         fold_local_bytes(module);
     }
+    // The inliner sizes a callee by its blocks as lowered. Code written
+    // with a label and a goto per step (generated C) has several jump-only
+    // blocks for each real one, and a four-block helper looked like
+    // thirteen: merge those first so the limits see the function's shape.
+    if !disabled.contains("pre_inline_cfg") {
+        for func in module.functions.iter_mut().filter(|f| !f.is_declaration) {
+            cfg_simplify::simplify_cfg(func);
+        }
+    }
     inline::run(module);
     if !disabled.contains("local_bytes") {
         fold_local_bytes(module);
