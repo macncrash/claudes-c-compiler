@@ -1,8 +1,8 @@
 {
  "meta": {
   "platform": "darwin-arm64",
-  "date": "2026-11-21",
-  "ccc_rev": "9fd56000",
+  "date": "2026-11-23",
+  "ccc_rev": "eecfda2c",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -1325,6 +1325,9 @@
    "status": "pass"
   },
   "cases/struct_by_value_copied_in_a_loop": {
+   "status": "pass"
+  },
+  "cases/struct_byval_page_end": {
    "status": "pass"
   },
   "cases/struct_copy": {
@@ -5859,7 +5862,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16ba1ecdf 0x16ba1ecdf 0x16ba1ecdf 0x16ba1ecdf'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16bb430cf 0x16bb430cf 0x16bb430cf 0x16bb430cf'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
