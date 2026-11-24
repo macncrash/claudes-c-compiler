@@ -988,10 +988,21 @@ fn simplify_noop_cast(
 fn simplify_cast_in_range(dest: Value, src: &Operand, from_ty: IrType, to_ty: IrType, ranges: &[Range]) -> Option<Instruction> {
     let word = |ty: IrType| matches!(ty, IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64);
     let Operand::Value(v) = src else { return None };
+    let r = ranges.get(v.0 as usize).copied().flatten();
+    // Widening an 8- or 16-bit value that is the same non-negative number
+    // read as signed or unsigned: the register already holds it (a range
+    // is only known for values whose producer leaves the whole register
+    // canonical). This is the comparison result kept in a `_Bool` and
+    // tested later, `c = a < b; if (c)`: with the widening gone the branch
+    // tests the comparison itself, which is what the passes that reason
+    // from branch conditions look for.
+    if matches!(from_ty, IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16) && word(to_ty) {
+        let max = if from_ty.size() == 1 { i8::MAX as i128 } else { i16::MAX as i128 };
+        return r.is_some_and(|(lo, hi)| lo >= 0 && hi <= max).then_some(Instruction::Copy { dest, src: *src });
+    }
     if !word(from_ty) || !word(to_ty) {
         return None;
     }
-    let r = ranges.get(v.0 as usize).copied().flatten();
     let noop = match from_ty.size().cmp(&to_ty.size()) {
         // Widening hands the 32-bit value itself to 64-bit readers. Later
         // passes may produce that value with a 32-bit instruction instead
