@@ -77,7 +77,31 @@ NI int chain(int a, int b, int c) {
     return t + (int)r * 3 + (int)s * 7;
 }
 
+// a comparison result narrowed to a byte and switched on or compared with 1
+NI int switched(long tag, const long *p) {
+    unsigned char is_ten = (unsigned char)(tag == 10);
+    signed char is_nine = (signed char)(tag == 9);
+    _Bool null = (p == 0);
+    int r = 0;
+    switch (is_ten) { case 1: r += 1; break; case 0: r += 2; break; }
+    switch (is_nine) { case 1: r += 10; break; default: r += 20; break; }
+    switch (null) { case 0: r += (int)*p; break; case 1: r += 500; break; }
+    if (is_ten == 1) r += 1000;
+    if ((unsigned char)(is_nine + is_ten) == 1) r += 5000;
+    return r;
+}
+// bytes that hold more than 0 or 1 keep their truncation
+NI int truncated(long a) {
+    unsigned char lowbyte = (unsigned char)a;        // any byte
+    signed char sbyte = (signed char)(a >> 8);
+    unsigned char twice = (unsigned char)((a > 100) + (a > 200) + 254);  // wraps
+    return lowbyte + sbyte * 1000 + twice * 100000;
+}
+
 int main(void) {
+    long seven = 7;
+    printf("switched %d %d %d %d\n", switched(10, &seven), switched(9, 0), switched(3, &seven), switched(10, 0));
+    printf("truncated %d %d %d %d\n", truncated(0x1234), truncated(-1), truncated(150), truncated(0x80ff));
     static const unsigned char data[] = { 1, 2, 3, 250, 200, 7 };
     Slice a = { data, sizeof data }, e = { data, 0 };
     printf("sum %lu %lu\n", sum(a), sum(e));
