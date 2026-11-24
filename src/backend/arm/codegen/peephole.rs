@@ -92,7 +92,7 @@ const REG_NONE: u8 = 255;
 /// Parse an AArch64 register name to an internal ID (0-30, or special).
 /// x0/w0 → 0, x1/w1 → 1, ..., x30/w30 → 30, sp → 31, xzr/wzr → 32.
 fn parse_reg(name: &str) -> u8 {
-    let name = name.trim();
+    let name = name.trim_fast();
     if let Some(n) = name.strip_prefix('x').or_else(|| name.strip_prefix('w')) {
         if let Ok(num) = n.parse::<u8>() {
             if num <= 30 {
@@ -145,7 +145,7 @@ fn wreg_name(id: u8) -> &'static str {
 
 /// Classify a single assembly line into a LineKind.
 fn classify_line(line: &str) -> LineKind {
-    let trimmed = line.trim();
+    let trimmed = line.trim_fast();
     if trimmed.is_empty() {
         return LineKind::Nop;
     }
@@ -184,9 +184,9 @@ fn classify_line(line: &str) -> LineKind {
     // ldrsw xN, [sp, #off]
     if let Some(rest) = trimmed.strip_prefix("ldrsw ") {
         if let Some((reg_str, addr)) = rest.split_once(", ") {
-            let reg = parse_reg(reg_str.trim());
+            let reg = parse_reg(reg_str.trim_fast());
             if reg != REG_NONE {
-                if let Some(offset) = parse_sp_offset(addr.trim()) {
+                if let Some(offset) = parse_sp_offset(addr.trim_fast()) {
                     return LineKind::LoadswSp { reg, offset };
                 }
             }
@@ -221,10 +221,10 @@ fn classify_line(line: &str) -> LineKind {
         // Avoid matching movz, movn, movk
         if !trimmed.starts_with("movz") && !trimmed.starts_with("movn") && !trimmed.starts_with("movk") {
             if let Some((dst_str, src_str)) = rest.split_once(", ") {
-                let dst_trimmed = dst_str.trim();
+                let dst_trimmed = dst_str.trim_fast();
                 let dst = parse_reg(dst_trimmed);
                 if dst != REG_NONE {
-                    let src_trimmed = src_str.trim();
+                    let src_trimmed = src_str.trim_fast();
                     if src_trimmed.starts_with('#') || src_trimmed.starts_with('-') {
                         return LineKind::MoveImm { dst };
                     }
@@ -244,7 +244,7 @@ fn classify_line(line: &str) -> LineKind {
     if trimmed.starts_with("movz ") || trimmed.starts_with("movn ") {
         if let Some((_, rest)) = trimmed.split_once(' ') {
             if let Some((dst_str, _)) = rest.split_once(", ") {
-                let dst = parse_reg(dst_str.trim());
+                let dst = parse_reg(dst_str.trim_fast());
                 if dst != REG_NONE {
                     return LineKind::MoveWide { dst };
                 }
@@ -261,8 +261,8 @@ fn classify_line(line: &str) -> LineKind {
     // sxtw xN, wM
     if let Some(rest) = trimmed.strip_prefix("sxtw ") {
         if let Some((dst_str, src_str)) = rest.split_once(", ") {
-            let dst = parse_reg(dst_str.trim());
-            let src = parse_reg(src_str.trim());
+            let dst = parse_reg(dst_str.trim_fast());
+            let src = parse_reg(src_str.trim_fast());
             if dst != REG_NONE && src != REG_NONE {
                 return LineKind::Sxtw { dst, src };
             }
@@ -324,13 +324,13 @@ fn classify_line(line: &str) -> LineKind {
 /// Parse `xN/wN, [sp, #off]` and return (reg_id, offset, is_word).
 fn parse_sp_mem_op(rest: &str) -> Option<(u8, i32, bool)> {
     let (reg_str, addr) = rest.split_once(", ")?;
-    let reg_str = reg_str.trim();
+    let reg_str = reg_str.trim_fast();
     let is_word = reg_str.starts_with('w');
     let reg = parse_reg(reg_str);
     if reg == REG_NONE {
         return None;
     }
-    let offset = parse_sp_offset(addr.trim())?;
+    let offset = parse_sp_offset(addr.trim_fast())?;
     Some((reg, offset, is_word))
 }
 
@@ -351,10 +351,10 @@ fn parse_sp_offset(addr: &str) -> Option<i32> {
 
 /// Extract branch target from `b .label` or `b label`.
 fn branch_target(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
+    let trimmed = line.trim_fast();
     // Match "b .label" but not "br xN" (indirect branch)
     if let Some(rest) = trimmed.strip_prefix("b ") {
-        let target = rest.trim();
+        let target = rest.trim_fast();
         // Must start with '.' (a label), not a register
         if target.starts_with('.') {
             return Some(target);
@@ -366,10 +366,10 @@ fn branch_target(line: &str) -> Option<&str> {
 /// Extract the condition code and target from a conditional branch.
 /// `b.eq .label` → Some(("eq", ".label"))
 fn cond_branch_parts(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim();
+    let trimmed = line.trim_fast();
     if let Some(rest) = trimmed.strip_prefix("b.") {
         if let Some((cc, target)) = rest.split_once(' ') {
-            return Some((cc, target.trim()));
+            return Some((cc, target.trim_fast()));
         }
     }
     None
@@ -398,7 +398,7 @@ fn invert_condition(cc: &str) -> Option<&'static str> {
 
 /// Extract label name from a label line (strip trailing `:`)
 fn label_name(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
+    let trimmed = line.trim_fast();
     trimmed.strip_suffix(':')
 }
 
@@ -765,7 +765,7 @@ fn duplicate_switch_dispatch(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<S
             let mut j = k;
             while j > start {
                 j -= 1;
-                let line = lines[j].trim();
+                let line = lines[j].trim_fast();
                 match kinds[j] {
                     LineKind::Nop => continue,
                     LineKind::Label => {
@@ -796,7 +796,7 @@ fn duplicate_switch_dispatch(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<S
                     continue;
                 }
                 let Some(("b", target)) = split_insn(&lines[b]) else { continue };
-                if let Some(body) = label_index(target.trim()).and_then(|t| entries.get(&t)) {
+                if let Some(body) = label_index(target.trim_fast()).and_then(|t| entries.get(&t)) {
                     replace.insert(b, body.clone());
                     copies += 1;
                 }
@@ -894,7 +894,7 @@ fn duplicate_test_blocks(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<Strin
         let test_block = |at: usize| -> Option<(Vec<usize>, usize, usize)> {
             let mut body = Vec::new();
             for j in at + 1..end {
-                let line = lines[j].trim();
+                let line = lines[j].trim_fast();
                 match kinds[j] {
                     LineKind::Nop | LineKind::Label => {}
                     LineKind::CondBranch | LineKind::CmpBranch => {
@@ -922,7 +922,7 @@ fn duplicate_test_blocks(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<Strin
                 continue;
             }
             let Some(("b", target)) = split_insn(&lines[b]) else { continue };
-            let Some((body, br, fall)) = labels.get(target.trim()).and_then(|&at| test_block(at)) else { continue };
+            let Some((body, br, fall)) = labels.get(target.trim_fast()).and_then(|&at| test_block(at)) else { continue };
             let x = last_operand(split_insn(&lines[br]).map_or("", |(_, ops)| ops));
             if invert_test_branch(&lines[br], x).is_none() {
                 continue;
@@ -1014,7 +1014,7 @@ fn duplicate_return_tails(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<Stri
                 if j == end {
                     break false;
                 }
-                let line = lines[j].trim();
+                let line = lines[j].trim_fast();
                 match kinds[j] {
                     LineKind::Nop | LineKind::Label => {}
                     LineKind::Ret => {
@@ -1038,7 +1038,7 @@ fn duplicate_return_tails(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<Stri
                 continue;
             }
             let Some(("b", target)) = split_insn(&lines[b]) else { continue };
-            if let Some(body) = tails.get(target.trim()) {
+            if let Some(body) = tails.get(target.trim_fast()) {
                 replace.insert(b, body.clone());
             }
         }
@@ -1390,7 +1390,7 @@ fn eliminate_self_moves(kinds: &mut [LineKind], n: usize) -> bool {
 
 /// The number of a SIMD/FP register operand (`v1.8h`, `q1`, `d1`, ...).
 fn vreg_num(op: &str) -> Option<u8> {
-    let op = op.trim().trim_start_matches('{');
+    let op = op.trim_fast().trim_start_matches('{');
     let rest = op.strip_prefix(['v', 'q', 'd', 's', 'h', 'b'])?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     digits.parse::<u8>().ok().filter(|&r| r < 32 && (rest.len() == digits.len() || rest[digits.len()..].starts_with(['.', '}', '['])))
@@ -1415,8 +1415,8 @@ fn dup_parts(line: &str) -> Option<(u8, u8)> {
         return None;
     }
     let (d, s) = first_and_rest(ops);
-    let s = s.trim().trim_start_matches(',').trim();
-    if !d.trim().starts_with('v') {
+    let s = s.trim_fast().trim_start_matches(',').trim_fast();
+    if !d.trim_fast().starts_with('v') {
         return None;
     }
     Some((vreg_num(d)?, gpr_operand(s)?))
@@ -1439,7 +1439,7 @@ fn eliminate_repeated_dups(lines: &[String], kinds: &mut [LineKind], n: usize) -
             if matches!(kinds[k], LineKind::Label | LineKind::Call | LineKind::Branch | LineKind::Ret) {
                 break;
             }
-            if lines[k].trim() == lines[i].trim() {
+            if lines[k].trim_fast() == lines[i].trim_fast() {
                 kinds[k] = LineKind::Nop;
                 changed = true;
                 continue;
@@ -1563,8 +1563,8 @@ fn fold_offset_into_vec_access(lines: &mut [String], kinds: &mut [LineKind], n: 
             }
             let Some((mj, oj)) = split_insn(&lines[j]) else { break };
             let (reg, rest) = first_and_rest(oj);
-            let rest = rest.trim().trim_start_matches(',').trim();
-            if matches!(mj, "ldr" | "str") && reg.trim().starts_with('q') && rest == addr {
+            let rest = rest.trim_fast().trim_start_matches(',').trim_fast();
+            if matches!(mj, "ldr" | "str") && reg.trim_fast().starts_with('q') && rest == addr {
                 uses.push(j);
                 if live[j] & (1 << t) == 0 {
                     ok = true;
@@ -1586,7 +1586,7 @@ fn fold_offset_into_vec_access(lines: &mut [String], kinds: &mut [LineKind], n: 
         }
         for &j in &uses {
             let (mj, oj) = split_insn(&lines[j]).unwrap();
-            let reg = first_and_rest(oj).0.trim().to_string();
+            let reg = first_and_rest(oj).0.trim_fast().to_string();
             let unscaled = if mj == "ldr" { "ldur" } else { "stur" };
             lines[j] = format!("    {} {}, [{}, #{}]", unscaled, reg, xreg_name(b), off);
             kinds[j] = classify_line(&lines[j]);
@@ -1618,7 +1618,7 @@ fn eliminate_repeated_compares(lines: &[String], kinds: &mut [LineKind], n: usiz
             continue;
         }
         let k = next(kinds, j + 1);
-        if k < n && kinds[k] == LineKind::Compare && lines[k].trim() == lines[i].trim() {
+        if k < n && kinds[k] == LineKind::Compare && lines[k].trim_fast() == lines[i].trim_fast() {
             kinds[k] = LineKind::Nop;
             changed = true;
         }
@@ -1667,7 +1667,7 @@ fn eliminate_move_chains(lines: &mut [String], kinds: &mut [LineKind], n: usize)
                         if let LineKind::Move { dst: dst2, src: src2, is_32bit: _ } = kinds[j] {
                             if src2 == dst1 {
                                 // Copy the immediate instruction, retargeted to dst2
-                                let old_line = lines[i].trim();
+                                let old_line = lines[i].trim_fast();
                                 // Replace the register in the first instruction
                                 if let Some(new_line) = retarget_move_imm(old_line, dst2) {
                                     lines[j] = format!("    {}", new_line);
@@ -1743,7 +1743,7 @@ impl BranchDistances {
         for (idx, line) in lines.iter().enumerate() {
             before.push(count);
             if kinds[idx] == LineKind::Label {
-                if let Some(name) = line.trim().strip_suffix(':') {
+                if let Some(name) = line.trim_fast().strip_suffix(':') {
                     label_at.entry(name.to_string()).or_insert(idx);
                 }
             } else if kinds[idx] != LineKind::Nop {
@@ -1965,7 +1965,7 @@ fn propagate_register_copies(lines: &mut [String], kinds: &mut [LineKind], n: us
         }
         // Also skip ldp/ldaxr/ldxr/stxr by checking instruction text,
         // since these have multiple dest registers or complex operand semantics
-        let trimmed_j = lines[j].trim();
+        let trimmed_j = lines[j].trim_fast();
         if trimmed_j.starts_with("ldp ")
             || trimmed_j.starts_with("ldaxr ")
             || trimmed_j.starts_with("ldxr ")
@@ -2036,11 +2036,77 @@ enum Access {
 }
 
 fn split_insn(line: &str) -> Option<(&str, &str)> {
-    let t = line.trim();
-    match t.find(char::is_whitespace) {
-        Some(p) => Some((&t[..p], t[p..].trim())),
+    let t = line.trim_fast();
+    match find_whitespace(t) {
+        Some(p) => Some((&t[..p], t[p..].trim_fast())),
         None => Some((t, "")),
     }
+}
+
+/// `str::trim` for text that is almost always ASCII. The passes here trim
+/// and split every line many times over, and `trim` decodes UTF-8 and tests
+/// each character against the Unicode White_Space set; this looks at bytes
+/// and hands anything that is not ASCII to `trim`, so the result is the same.
+/// Written as plain index loops: ccc is also built by rcc, where ranges and
+/// iterator adapters are calls that do not get flattened.
+trait FastTrim {
+    fn trim_fast(&self) -> &str;
+}
+
+impl FastTrim for str {
+    #[inline]
+    fn trim_fast(&self) -> &str {
+        let b = self.as_bytes();
+        let mut i = 0;
+        let mut j = b.len();
+        while i < j {
+            let x = b[i];
+            if ascii_space(x) {
+                i += 1;
+            } else if x < 128 {
+                break;
+            } else {
+                return self.trim();
+            }
+        }
+        while j > i {
+            let x = b[j - 1];
+            if ascii_space(x) {
+                j -= 1;
+            } else if x < 128 {
+                break;
+            } else {
+                return self.trim();
+            }
+        }
+        // SAFETY: b[i..j] starts and ends next to ASCII bytes (or at the
+        // ends of the string), so it is whole characters.
+        unsafe { std::str::from_utf8_unchecked(&b[i..j]) }
+    }
+}
+
+/// The ASCII characters of White_Space: space and tab to carriage return.
+#[inline]
+fn ascii_space(x: u8) -> bool {
+    x == 32 || x.wrapping_sub(9) <= 4
+}
+
+/// `s.find(char::is_whitespace)`, by bytes while the text is ASCII.
+#[inline]
+fn find_whitespace(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut p = 0;
+    while p < b.len() {
+        let x = b[p];
+        if ascii_space(x) {
+            return Some(p);
+        }
+        if x >= 128 {
+            return s.find(char::is_whitespace);
+        }
+        p += 1;
+    }
+    None
 }
 
 fn classify_access(line: &str, kind: LineKind) -> Access {
@@ -2114,7 +2180,7 @@ fn classify_access(line: &str, kind: LineKind) -> Access {
 
 /// GPR number of an `xN`/`wN` operand (0-28; not fp, lr, sp, or zr).
 fn gpr_operand(op: &str) -> Option<u8> {
-    let op = op.trim();
+    let op = op.trim_fast();
     let num = op.strip_prefix('x').or_else(|| op.strip_prefix('w'))?;
     let n: u8 = num.parse().ok()?;
     (n <= 28 && num.len() <= 2 && !num.starts_with('+')).then_some(n)
@@ -2145,7 +2211,7 @@ fn fuse_cmp_sub_into_subs(lines: &mut [String], kinds: &mut [LineKind], n: usize
         }
         let Some(("cmp", ops)) = split_insn(&lines[i]) else { continue };
         let (a, k) = first_and_rest(ops);
-        let k = k.trim();
+        let k = k.trim_fast();
         if !k.starts_with('#') || gpr_operand(a).is_none() {
             continue;
         }
@@ -2168,7 +2234,7 @@ fn fuse_cmp_sub_into_subs(lines: &mut [String], kinds: &mut [LineKind], n: usize
         }
         let Some(d) = gpr_operand(p[0]) else { continue };
         // D must be dead where the branch goes.
-        let Some(t) = (0..n).find(|&x| kinds[x] == LineKind::Label && label_name(&lines[x]) == Some(target.trim())) else { continue };
+        let Some(t) = (0..n).find(|&x| kinds[x] == LineKind::Label && label_name(&lines[x]) == Some(target.trim_fast())) else { continue };
         let live = live.get_or_insert_with(|| live_out_all(lines, kinds, n));
         if live[t] & (1 << d) != 0 {
             continue;
@@ -2196,10 +2262,10 @@ fn pair_adjacent_loads(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
         let (dest, addr) = first_and_rest(ops);
         let size = match dest.chars().next()? { 'x' => 8, 'w' => 4, _ => return None };
         gpr_operand(dest)?;
-        let inner = addr.trim().strip_prefix('[')?.strip_suffix(']')?;
+        let inner = addr.trim_fast().strip_prefix('[')?.strip_suffix(']')?;
         let (base, off) = match inner.split_once(',') {
-            Some((b, o)) => (b.trim(), o.trim().strip_prefix('#')?.parse::<i64>().ok()?),
-            None => (inner.trim(), 0),
+            Some((b, o)) => (b.trim_fast(), o.trim_fast().strip_prefix('#')?.parse::<i64>().ok()?),
+            None => (inner.trim_fast(), 0),
         };
         // From the stack only into registers no prologue saves, so that
         // a pair never looks like a restore before an epilogue.
@@ -2282,10 +2348,10 @@ fn pair_adjacent_stores(lines: &mut [String], kinds: &mut [LineKind], n: usize) 
         if !matches!(src, "xzr" | "wzr") && gpr_operand(src).is_none_or(|r| r >= 19) {
             return None;
         }
-        let inner = addr.trim().strip_prefix('[')?.strip_suffix(']')?;
+        let inner = addr.trim_fast().strip_prefix('[')?.strip_suffix(']')?;
         let (base, off) = match inner.split_once(',') {
-            Some((b, o)) => (b.trim(), o.trim().strip_prefix('#')?.parse::<i64>().ok()?),
-            None => (inner.trim(), 0),
+            Some((b, o)) => (b.trim_fast(), o.trim_fast().strip_prefix('#')?.parse::<i64>().ok()?),
+            None => (inner.trim_fast(), 0),
         };
         if base != "sp" && !(base.starts_with('x') && gpr_operand(base).is_some()) {
             return None;
@@ -2343,8 +2409,8 @@ fn pair_adjacent_stores(lines: &mut [String], kinds: &mut [LineKind], n: usize) 
 /// Split operands into (first operand, everything after the first comma).
 fn first_and_rest(ops: &str) -> (&str, &str) {
     match ops.find(',') {
-        Some(p) => (ops[..p].trim(), &ops[p + 1..]),
-        None => (ops.trim(), ""),
+        Some(p) => (ops[..p].trim_fast(), &ops[p + 1..]),
+        None => (ops.trim_fast(), ""),
     }
 }
 
@@ -2412,7 +2478,7 @@ fn forward_copy_propagation(lines: &mut [String], kinds: &mut [LineKind], n: usi
                 _ => {
                     let line = lines[k].trim_start();
                     let p = line.find(char::is_whitespace).unwrap_or(line.len());
-                    (line[..p].to_string(), line[p..].trim().to_string())
+                    (line[..p].to_string(), line[p..].trim_fast().to_string())
                 }
             };
             let (dest, srcs) = match access {
@@ -2693,7 +2759,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
     for k in 0..n {
         let t = lines[k].trim_start();
         let directive = t.split_whitespace().next().unwrap_or("");
-        let arg = || t[directive.len()..].split(',').next().unwrap_or("").trim().parse::<u32>().ok();
+        let arg = || t[directive.len()..].split(',').next().unwrap_or("").trim_fast().parse::<u32>().ok();
         let size = match kinds[k] {
             LineKind::Nop => 0,
             LineKind::Label => if loop_heads.contains(&k) { 64 } else { 0 },
@@ -2729,7 +2795,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
         }
         let Some((m @ ("cbz" | "cbnz"), bops)) = split_insn(&lines[j]) else { continue };
         let (reg, target) = first_and_rest(bops);
-        let target = target.trim();
+        let target = target.trim_fast();
         // A 32-bit test of a bit in the upper half sees zero: left alone.
         if gpr_operand(reg) != Some(dr) || (reg.starts_with('w') && bit >= 32) || live[j] & (1 << dr) != 0 {
             continue;
@@ -2749,7 +2815,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
     for i in 0..n {
         let Some(("cmp", ops)) = split_insn(&lines[i]) else { continue };
         let (r, imm) = first_and_rest(ops);
-        if gpr_operand(r).is_none_or(|x| x > 30) || imm.trim() != "#0" {
+        if gpr_operand(r).is_none_or(|x| x > 30) || imm.trim_fast() != "#0" {
             continue;
         }
         let mut j = i + 1;
@@ -2765,7 +2831,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
             "b.ge" | "b.pl" => "tbz",
             _ => continue,
         };
-        let target = target.trim();
+        let target = target.trim_fast();
         let Some(&t) = labels.get(target) else { continue };
         if flags_read_from(lines, kinds, j + 1, n) || flags_read_from(lines, kinds, t, n)
             || at[t.max(j)] - at[t.min(j)] > TBZ_SAFE_BYTES
@@ -2786,7 +2852,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
         let Some(("cmp", ops)) = split_insn(&lines[i]) else { continue };
         let (r, imm) = first_and_rest(ops);
         let Some(rn) = gpr_operand(r) else { continue };
-        let bit = match imm.trim() {
+        let bit = match imm.trim_fast() {
             "#128" => 7,
             "#32768" => 15,
             _ => continue,
@@ -2833,7 +2899,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
         if !narrow {
             continue;
         }
-        let target = target.trim();
+        let target = target.trim_fast();
         let Some(&t) = labels.get(target) else { continue };
         if flags_read_from(lines, kinds, j + 1, n) || flags_read_from(lines, kinds, t, n)
             || at[t.max(j)] - at[t.min(j)] > TBZ_SAFE_BYTES
@@ -2861,7 +2927,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
     for i in 0..n {
         let Some(("mov", ops)) = split_insn(&lines[i]) else { continue };
         let (t, imm) = first_and_rest(ops);
-        let (Some(tr), Some(v)) = (gpr_operand(t), parse_imm(imm.trim())) else { continue };
+        let (Some(tr), Some(v)) = (gpr_operand(t), parse_imm(imm.trim_fast())) else { continue };
         if v.count_ones() != 2 || v >> 32 != 0 {
             continue;
         }
@@ -2884,7 +2950,7 @@ fn fuse_bit_test_into_tbz(lines: &mut [String], kinds: &mut [LineKind], n: usize
         }
         let Some((m @ ("cbz" | "cbnz"), bops)) = split_insn(&lines[k]) else { continue };
         let (reg, target) = first_and_rest(bops);
-        let target = target.trim().to_string();
+        let target = target.trim_fast().to_string();
         if gpr_operand(reg) != Some(dr) || live[k] & (1 << dr | 1 << tr) != 0 {
             continue;
         }
@@ -2966,10 +3032,10 @@ fn fuse_and_into_tst(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> 
         }
         // A 64-bit compare of a 32-bit `and` has N clear where the 32-bit
         // test copies bit 31: then only Z may be read.
-        let z_only = dest.starts_with('w') && lines[j].trim() == format!("cmp x{}, #0", d);
-        let tst = if z_only || lines[j].trim() == format!("cmp {}, #0", dest) {
-            srcs.trim().to_string()
-        } else if dest.starts_with('x') && lines[j].trim() == format!("cmp {}, #0", wreg_name(d)) {
+        let z_only = dest.starts_with('w') && lines[j].trim_fast() == format!("cmp x{}, #0", d);
+        let tst = if z_only || lines[j].trim_fast() == format!("cmp {}, #0", dest) {
+            srcs.trim_fast().to_string()
+        } else if dest.starts_with('x') && lines[j].trim_fast() == format!("cmp {}, #0", wreg_name(d)) {
             // The low halves: x registers, or a 64-bit mask within the low
             // 32 bits (one run of ones, so also a 32-bit one unless all ones).
             let p: Vec<&str> = srcs.split(',').map(str::trim).collect();
@@ -3001,7 +3067,7 @@ fn fuse_and_into_tst(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> 
                 break false;
             }
             let Some((m, o)) = split_insn(&lines[k]) else { break false };
-            let target_line = labels.get(o.trim()).copied();
+            let target_line = labels.get(o.trim_fast()).copied();
             let target_quiet = target_line.is_some_and(|t| !flags_read_from(lines, kinds, t + 1, n));
             if let Some(cc) = m.strip_prefix("b.") {
                 break carry_free(cc) && !flags_read_from(lines, kinds, k + 1, n) && target_quiet;
@@ -3019,7 +3085,7 @@ fn fuse_and_into_tst(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> 
                 continue;
             }
             if reads_flags(m) {
-                let cc = o.rsplit(',').next().unwrap_or("").trim();
+                let cc = o.rsplit(',').next().unwrap_or("").trim_fast();
                 if !carry_free(cc) || matches!(m, "adc" | "adcs" | "sbc" | "sbcs" | "ngc" | "ngcs") {
                     break false;
                 }
@@ -3062,7 +3128,7 @@ fn narrow_load_for_copy(lines: &mut [String], kinds: &mut [LineKind], n: usize) 
         let load = lines[i].clone();
         let Some(("ldr" | "ldrsw", ops)) = split_insn(&load) else { continue };
         let (dst, mem) = first_and_rest(ops);
-        let mem = mem.trim();
+        let mem = mem.trim_fast();
         // One plain address: no writeback, no pair.
         if !dst.starts_with('x') || !mem.starts_with('[') || !mem.ends_with(']') || mem.contains('!') {
             continue;
@@ -3092,8 +3158,8 @@ fn narrow_load_for_copy(lines: &mut [String], kinds: &mut [LineKind], n: usize) 
         }
         let Some(("mov", mops)) = split_insn(&lines[j]) else { continue };
         let (d, s) = first_and_rest(mops);
-        let (Some(b), Some(sr)) = (gpr_operand(d), gpr_operand(s.trim())) else { continue };
-        if !d.starts_with('w') || !s.trim().starts_with('w') || sr != a {
+        let (Some(b), Some(sr)) = (gpr_operand(d), gpr_operand(s.trim_fast())) else { continue };
+        if !d.starts_with('w') || !s.trim_fast().starts_with('w') || sr != a {
             continue;
         }
         // A still read after the copy: those reads take wB instead when
@@ -3309,7 +3375,7 @@ fn drop_byte_mask_before_compare(lines: &mut [String], kinds: &mut [LineKind], n
         }
         let Some(("cmp", cops)) = split_insn(&lines[c]) else { continue };
         let (cr, cimm) = first_and_rest(cops);
-        let Some(m) = parse_imm(cimm.trim()) else { continue };
+        let Some(m) = parse_imm(cimm.trim_fast()) else { continue };
         if gpr_operand(cr) != Some(t) || !cr.starts_with('w') || !(0..256).contains(&m) || k + m >= 256 || live[c] & (1 << t) != 0 {
             continue;
         }
@@ -3328,7 +3394,7 @@ fn drop_byte_mask_before_compare(lines: &mut [String], kinds: &mut [LineKind], n
             "eq" | "ne" => cc,
             _ => continue,
         };
-        let target = target.trim();
+        let target = target.trim_fast();
         let Some(tl) = (0..n).find(|&l| kinds[l] == LineKind::Label && label_name(&lines[l]) == Some(target)) else { continue };
         if flags_read_from(lines, kinds, j + 1, n) || flags_read_from(lines, kinds, tl, n) {
             continue;
@@ -3378,7 +3444,7 @@ fn fold_low_mask_bound_into_tst(lines: &mut [String], kinds: &mut [LineKind], n:
         let cmp_line = lines[c].clone();
         let Some(("cmp", cops)) = split_insn(&cmp_line) else { continue };
         let (cr, imm) = first_and_rest(cops);
-        let Some(bound) = parse_imm(imm.trim()) else { continue };
+        let Some(bound) = parse_imm(imm.trim_fast()) else { continue };
         if gpr_operand(cr) != Some(d) || bound < 2 || !bound.is_power_of_two() || bound > m || live[c] & (1 << d) != 0 {
             continue;
         }
@@ -3393,7 +3459,7 @@ fn fold_low_mask_bound_into_tst(lines: &mut [String], kinds: &mut [LineKind], n:
             "b.ge" | "b.hs" => "ne",
             _ => continue,
         };
-        let target = target.trim();
+        let target = target.trim_fast();
         let Some(tl) = (0..n).find(|&l| kinds[l] == LineKind::Label && label_name(&lines[l]) == Some(target)) else { continue };
         if flags_read_from(lines, kinds, j + 1, n) || flags_read_from(lines, kinds, tl, n) {
             continue;
@@ -3422,7 +3488,7 @@ fn fold_sign_clamp_into_bic(lines: &mut [String], kinds: &mut [LineKind], n: usi
         let Some(("cmp", ops)) = split_insn(&lines[i]) else { continue };
         let (rr, imm) = first_and_rest(ops);
         let Some(r) = gpr_operand(rr) else { continue };
-        if imm.trim() != "#0" {
+        if imm.trim_fast() != "#0" {
             continue;
         }
         let mut j = i + 1;
@@ -3506,7 +3572,7 @@ fn fold_shift_into_uses(lines: &mut [String], kinds: &mut [LineKind], n: usize) 
             if info.uses & (1 << a) != 0 {
                 let Some((m, kops)) = split_insn(&lines[k]) else { break };
                 let (first, rest) = first_and_rest(kops);
-                let rest = rest.trim();
+                let rest = rest.trim_fast();
                 let new = if let (Some(size), Some(inner)) = (access_bytes(m, first), rest.strip_prefix('[').and_then(|r| r.strip_suffix(']'))) {
                     // A register-offset access indexed by A alone.
                     let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
@@ -3589,7 +3655,7 @@ fn fold_min_compare_into_overflow(lines: &mut [String], kinds: &mut [LineKind], 
         }
         let Some(("cmp", cops)) = split_insn(&lines[c]) else { continue };
         let (rr, other) = first_and_rest(cops);
-        let other = other.trim();
+        let other = other.trim_fast();
         let (Some(r), Some(o)) = (gpr_operand(rr), gpr_operand(other)) else { continue };
         if o != t || r == t || rr.starts_with('x') != wide || other.starts_with('x') != wide {
             continue;
@@ -3604,7 +3670,7 @@ fn fold_min_compare_into_overflow(lines: &mut [String], kinds: &mut [LineKind], 
             "b.ne" => "vc",
             _ => continue,
         };
-        let target = target.trim().to_string();
+        let target = target.trim_fast().to_string();
         let Some(tl) = (0..n).find(|&l| kinds[l] == LineKind::Label && label_name(&lines[l]) == Some(target.as_str())) else { continue };
         if flags_read_from(lines, kinds, j + 1, n) || flags_read_from(lines, kinds, tl, n) {
             continue;
@@ -3702,7 +3768,7 @@ fn fold_mask_into_compare(lines: &mut [String], kinds: &mut [LineKind], n: usize
                 "lo" => "hi", "hi" => "lo", "ls" => "hs", "hs" => "ls",
                 _ => continue,
             };
-            let target = target.trim();
+            let target = target.trim_fast();
             let Some(&t) = labels.get(target) else { continue };
             if flags_read_from(lines, kinds, j + 1, n) || flags_read_from(lines, kinds, t, n) {
                 continue;
@@ -3728,7 +3794,7 @@ fn fold_bit_test_into_extract(lines: &mut [String], kinds: &mut [LineKind], n: u
     for i in 0..n {
         let Some(("tst", tops)) = split_insn(&lines[i]) else { continue };
         let (r, imm) = first_and_rest(tops);
-        let Some(bit) = parse_imm(imm.trim()).filter(|b| b.is_power_of_two()) else { continue };
+        let Some(bit) = parse_imm(imm.trim_fast()).filter(|b| b.is_power_of_two()) else { continue };
         let Some(rn) = gpr_operand(r) else { continue };
         let mut c = i + 1;
         while c < n && kinds[c] == LineKind::Nop {
@@ -3740,7 +3806,7 @@ fn fold_bit_test_into_extract(lines: &mut [String], kinds: &mut [LineKind], n: u
         let Some(("cset", cops)) = split_insn(&lines[c]) else { continue };
         let (d, cc) = first_and_rest(cops);
         let Some(dn) = gpr_operand(d) else { continue };
-        if cc.trim() != "ne" || !flags_dead_after(lines, kinds, c + 1, n) {
+        if cc.trim_fast() != "ne" || !flags_dead_after(lines, kinds, c + 1, n) {
             continue;
         }
         let k = bit.trailing_zeros();
@@ -3907,7 +3973,7 @@ fn drop_redundant_zero_extend(lines: &mut [String], kinds: &mut [LineKind], n: u
         }
         if let Some(("mov", ops)) = split_insn(&lines[i]) {
             let (a, b) = first_and_rest(ops);
-            let b = b.trim();
+            let b = b.trim_fast();
             if a.starts_with('w') && a == b {
                 if let Some(p) = prev {
                     let info = line_info(&lines[p], kinds[p], &|_| None);
@@ -3953,7 +4019,7 @@ fn zero_reg_into_select(lines: &mut [String], kinds: &mut [LineKind], n: usize) 
         }
         let Some(("mov", ops)) = split_insn(&lines[i]) else { continue };
         let (r, imm) = first_and_rest(ops);
-        let imm = imm.trim();
+        let imm = imm.trim_fast();
         if !matches!(imm, "#0" | "#1" | "#-1") {
             continue;
         }
@@ -4023,7 +4089,7 @@ fn fold_neg_into_cneg(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
         }
         let Some(("neg", ops)) = split_insn(&lines[i]) else { continue };
         let (a, b) = first_and_rest(ops);
-        let b = b.trim();
+        let b = b.trim_fast();
         let (Some(an), Some(bn)) = (gpr_operand(a), gpr_operand(b)) else { continue };
         if an == bn || an > 28 || bn > 30 || a.as_bytes()[0] != b.as_bytes()[0] {
             continue;
@@ -4084,7 +4150,7 @@ fn reuse_constants(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bo
     let group = |lines: &[String], kinds: &[LineKind], i: usize| -> Option<(u8, Vec<usize>)> {
         let (m, ops) = split_insn(&lines[i])?;
         let (reg, imm) = first_and_rest(ops);
-        if !matches!(m, "mov" | "movz" | "movn") || !imm.trim().starts_with('#') {
+        if !matches!(m, "mov" | "movz" | "movn") || !imm.trim_fast().starts_with('#') {
             return None;
         }
         let r = gpr_operand(reg)?;
@@ -4109,7 +4175,7 @@ fn reuse_constants(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bo
             continue;
         }
         let Some((r, first)) = group(lines, kinds, i) else { continue };
-        let text: Vec<String> = first.iter().map(|&k| lines[k].trim().to_string()).collect();
+        let text: Vec<String> = first.iter().map(|&k| lines[k].trim_fast().to_string()).collect();
         let mut j = *first.last().unwrap() + 1;
         let mut seen = 0;
         while j < n && seen < 32 {
@@ -4118,7 +4184,7 @@ fn reuse_constants(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bo
                 continue;
             }
             if let Some((r2, again)) = group(lines, kinds, j) {
-                if r2 == r && again.len() == text.len() && again.iter().zip(&text).all(|(&k, t)| lines[k].trim() == t) {
+                if r2 == r && again.len() == text.len() && again.iter().zip(&text).all(|(&k, t)| lines[k].trim_fast() == t) {
                     for &k in &again {
                         kinds[k] = LineKind::Nop;
                     }
@@ -4211,7 +4277,7 @@ fn fold_step_into_access(lines: &mut [String], kinds: &mut [LineKind], n: usize)
         let Some((mn @ ("ldr" | "ldrsw" | "ldrb" | "ldrh" | "ldrsb" | "ldrsh" | "str" | "strb" | "strh"), ops)) =
             split_insn(&lines[i]) else { continue };
         let (rt, mem) = first_and_rest(ops);
-        let Some(base) = mem.trim().strip_prefix('[').and_then(|m| m.strip_suffix(']')) else { continue };
+        let Some(base) = mem.trim_fast().strip_prefix('[').and_then(|m| m.strip_suffix(']')) else { continue };
         let Some(b) = base.strip_prefix('x').and(gpr_operand(base)) else { continue };
         if mn.starts_with("ldr") && gpr_operand(rt) == Some(b) {
             continue;
@@ -4364,7 +4430,7 @@ fn fuse_overflow_test_into_flags(lines: &mut [String], kinds: &mut [LineKind], n
     let mut live: Option<Vec<RegSet>> = None;
     for i in 0..n {
         let Some((op @ ("add" | "sub"), ops)) = split_insn(&lines[i]) else { continue };
-        let regs = |ops: &str| -> Option<Vec<u8>> { ops.split(',').map(|o| gpr_operand(o.trim())).collect() };
+        let regs = |ops: &str| -> Option<Vec<u8>> { ops.split(',').map(|o| gpr_operand(o.trim_fast())).collect() };
         let Some(r) = regs(ops) else { continue };
         let [s, a, b] = r[..] else { continue };
         let x = ops.trim_start().starts_with('x');
@@ -4414,7 +4480,7 @@ fn fuse_overflow_test_into_flags(lines: &mut [String], kinds: &mut [LineKind], n
         if gpr_operand(shift[1]) != Some(t) {
             continue;
         }
-        let head = format!("    {}s {}", op, ops.trim());
+        let head = format!("    {}s {}", op, ops.trim_fast());
         let live = live.get_or_insert_with(|| live_out_all(lines, kinds, n));
         let temps: RegSet = 1 << p | 1 << q | 1 << t;
         let branch = lines.get(at[4]).and_then(|l| split_insn(l)).and_then(|(m, o)| {
@@ -4465,7 +4531,7 @@ fn upper32_zero_before(lines: &[String], kinds: &[LineKind], i: usize, r: u8) ->
         let Some((op, ops)) = split_insn(&lines[k]) else { return false };
         if op.starts_with("ldp") || op.starts_with("stp") || ops.contains("]!") || ops.contains("], ") {
             // Pairs and writeback write more than their first operand.
-            if ops.split(',').any(|o| gpr_operand(o.trim().trim_start_matches('[').trim_end_matches(']')) == Some(r)) {
+            if ops.split(',').any(|o| gpr_operand(o.trim_fast().trim_start_matches('[').trim_end_matches(']')) == Some(r)) {
                 return false;
             }
             continue;
@@ -4473,7 +4539,7 @@ fn upper32_zero_before(lines: &[String], kinds: &[LineKind], i: usize, r: u8) ->
         if op.starts_with("str") || matches!(op, "cmp" | "cmn" | "tst" | "ccmp" | "ccmn" | "fcmp") {
             continue;
         }
-        let first = ops.split(',').next().unwrap_or("").trim();
+        let first = ops.split(',').next().unwrap_or("").trim_fast();
         if gpr_operand(first) == Some(r) {
             return first.starts_with('w');
         }
@@ -4660,10 +4726,10 @@ fn fuse_byte_pair_into_halfword(lines: &mut [String], kinds: &mut [LineKind], n:
         let (m @ ("ldrb" | "ldrsb"), ops) = split_insn(line)? else { return None };
         let signed = m == "ldrsb";
         let (r, mem) = first_and_rest(ops);
-        let mem = mem.trim().strip_prefix('[')?.strip_suffix(']')?;
+        let mem = mem.trim_fast().strip_prefix('[')?.strip_suffix(']')?;
         let (b, k) = match mem.split_once(',') {
-            Some((b, k)) => (b.trim(), parse_imm(k.trim())?),
-            None => (mem.trim(), 0),
+            Some((b, k)) => (b.trim_fast(), parse_imm(k.trim_fast())?),
+            None => (mem.trim_fast(), 0),
         };
         (r.starts_with(if signed { 'x' } else { 'w' }) && b.starts_with('x')).then_some(())?;
         Some((gpr_operand(r)?, gpr_operand(b)?, i64::try_from(k).ok()?, signed))
@@ -4703,7 +4769,7 @@ fn fuse_byte_pair_into_halfword(lines: &mut [String], kinds: &mut [LineKind], n:
                     if la.is_none() && sx.is_none() {
                         if let Some(("sxtb", so)) = split_insn(&lines[k]) {
                             let (sd, ss) = first_and_rest(so);
-                            if gpr_operand(sd) == Some(an) && gpr_operand(ss.trim()) == Some(an) && ss.trim().starts_with('w') {
+                            if gpr_operand(sd) == Some(an) && gpr_operand(ss.trim_fast()) == Some(an) && ss.trim_fast().starts_with('w') {
                                 sx = Some(k);
                             }
                         }
@@ -4883,7 +4949,7 @@ fn fuse_signed_load_mask(lines: &mut [String], kinds: &mut [LineKind], n: usize)
                 continue;
             }
         }
-        lines[i] = format!("    {} {}, {}", unsigned, wreg_name(dr), mem.trim());
+        lines[i] = format!("    {} {}, {}", unsigned, wreg_name(dr), mem.trim_fast());
         kinds[i] = classify_line(&lines[i]);
         if mask == full {
             if er == dr {
@@ -4913,7 +4979,7 @@ fn fold_extend_into_narrow_store(lines: &mut [String], kinds: &mut [LineKind], n
         let Some((m, ops)) = split_insn(&lines[i]) else { continue };
         let (a, rest) = first_and_rest(ops);
         let (ext, b) = match m {
-            "sxtb" | "uxtb" | "sxth" | "uxth" => (m, rest.trim()),
+            "sxtb" | "uxtb" | "sxth" | "uxth" => (m, rest.trim_fast()),
             "and" => match rest.split(',').map(str::trim).collect::<Vec<_>>()[..] {
                 [b, "#0xff" | "#255"] => ("uxtb", b),
                 [b, "#0xffff" | "#65535"] => ("uxth", b),
@@ -5083,8 +5149,8 @@ fn rewrite_sxtw_use<'l>(mnemonic: &str, ops: &str, first_is_dest: bool, a: u8, b
             let o = gpr_operand(other)?;
             let (pm, pops) = split_insn(setter(o)?)?;
             let (pd, pv) = first_and_rest(pops);
-            let k = parse_imm(pv.trim()).map(|v| v as i64)
-                .or_else(|| pv.trim().strip_prefix("#-").and_then(|v| v.parse::<i64>().ok()).map(|v| -v))?;
+            let k = parse_imm(pv.trim_fast()).map(|v| v as i64)
+                .or_else(|| pv.trim_fast().strip_prefix("#-").and_then(|v| v.parse::<i64>().ok()).map(|v| -v))?;
             if pm != "mov" || pd != other || !(i32::MIN as i64..=i32::MAX as i64).contains(&k) {
                 return None;
             }
@@ -5189,9 +5255,9 @@ fn writes_sign_extended(mnemonic: &str, dest: &str, srcs: &str, sext: &[bool; 29
             ok(a) && ok(b)
         }
         "mov" => {
-            let src = srcs.trim();
+            let src = srcs.trim_fast();
             if let Some(imm) = src.strip_prefix('#') {
-                let imm = imm.trim();
+                let imm = imm.trim_fast();
                 let value = match imm.strip_prefix("0x").or_else(|| imm.strip_prefix("-0x")) {
                     Some(hex) => i64::from_str_radix(hex, 16).ok().map(|v| if imm.starts_with('-') { -v } else { v }),
                     None => imm.parse::<i64>().ok(),
@@ -5227,7 +5293,7 @@ fn eliminate_redundant_narrow_extends(lines: &mut [String], kinds: &mut [LineKin
         let Some((m, ops)) = split_insn(&lines[i]) else { continue };
         let (dest, srcs) = first_and_rest(ops);
         let width = match m { "sxtb" | "ldrsb" => Some(1u8), "sxth" | "ldrsh" => Some(2), _ => None };
-        if let (Some(w), "sxtb" | "sxth", Some(d), Some(s)) = (width, m, gpr_operand(dest), gpr_operand(srcs.trim())) {
+        if let (Some(w), "sxtb" | "sxth", Some(d), Some(s)) = (width, m, gpr_operand(dest), gpr_operand(srcs.trim_fast())) {
             if dest.starts_with('x') && ext[s as usize].is_some_and(|known| known <= w) {
                 if d == s {
                     kinds[i] = LineKind::Nop;
@@ -5305,7 +5371,7 @@ fn eliminate_repeated_frame_addrs(lines: &[String], kinds: &mut [LineKind], n: u
 
 /// The bit count `b` of an immediate `#2^b - 1` (b = 8, 16 or 32).
 fn low_mask_bits(imm: &str) -> Option<u8> {
-    let imm = imm.trim().strip_prefix('#')?;
+    let imm = imm.trim_fast().strip_prefix('#')?;
     let v = match imm.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).ok()?,
         None => imm.parse::<u64>().ok()?,
@@ -5411,7 +5477,7 @@ fn eliminate_redundant_sxtw(lines: &mut [String], kinds: &mut [LineKind], n: usi
             if let Some((m @ ("cbz" | "cbnz"), ops)) = split_insn(&lines[i]) {
                 let (r, target) = first_and_rest(ops);
                 if let Some(x) = gpr_operand(r).filter(|&x| r.starts_with('x') && x <= 28 && sext[x as usize]) {
-                    lines[i] = format!("    {} {}, {}", m, wreg_name(x), target.trim());
+                    lines[i] = format!("    {} {}, {}", m, wreg_name(x), target.trim_fast());
                     kinds[i] = classify_line(&lines[i]);
                     changed = true;
                 }
@@ -5447,7 +5513,7 @@ fn eliminate_redundant_sxtw(lines: &mut [String], kinds: &mut [LineKind], n: usi
             if src <= 28 && !sext[src as usize] && s_dead {
                 if let Some(j) = widenable[src as usize].take() {
                     let (m, o) = split_insn(&lines[j]).unwrap_or(("", ""));
-                    let widened = o.split(',').map(|r| r.trim().replacen('w', "x", 1)).collect::<Vec<_>>().join(", ");
+                    let widened = o.split(',').map(|r| r.trim_fast().replacen('w', "x", 1)).collect::<Vec<_>>().join(", ");
                     lines[j] = format!("    {} {}", m, widened);
                     kinds[j] = classify_line(&lines[j]);
                     sext[src as usize] = true;
@@ -5562,7 +5628,7 @@ fn frame_stays_private(lines: &[String], kinds: &[LineKind], start: usize, end: 
         if matches!(kinds[k], LineKind::Nop | LineKind::Label | LineKind::Directive) {
             continue;
         }
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         if t.starts_with('.') {
             continue;
         }
@@ -5630,20 +5696,20 @@ fn epilogue_after(lines: &[String], kinds: &[LineKind], from: usize, end: usize,
         if k >= end {
             return None;
         }
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         if kinds[k] == LineKind::Branch {
             hops += 1;
             if hops > 8 {
                 return None;
             }
-            k = *labels.get(t.strip_prefix("b ")?.trim())?;
+            k = *labels.get(t.strip_prefix("b ")?.trim_fast())?;
             continue;
         }
         if let Some(rest) = t.strip_prefix("ldp x29, x30, [sp]") {
             epilogue.push(lines[k].clone());
             if rest.is_empty() {
                 k = skip(k + 1);
-                let add = lines.get(k)?.trim();
+                let add = lines.get(k)?.trim_fast();
                 if k >= end || !add.starts_with("add sp, sp, #") || add[13..].contains(',') {
                     return None;
                 }
@@ -5652,7 +5718,7 @@ fn epilogue_after(lines: &[String], kinds: &[LineKind], from: usize, end: usize,
                 return None;
             }
             k = skip(k + 1);
-            return (k < end && kinds[k] == LineKind::Ret && lines[k].trim() == "ret").then_some(epilogue);
+            return (k < end && kinds[k] == LineKind::Ret && lines[k].trim_fast() == "ret").then_some(epilogue);
         }
         if returns_w0 && matches!(t, "sxtw x0, w0" | "mov w0, w0") {
             k += 1;
@@ -5719,7 +5785,7 @@ fn needs_frame(line: &str, kind: LineKind) -> bool {
     if kind == LineKind::Call {
         return true;
     }
-    line.trim().split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+    line.trim_fast().split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
         if matches!(tok, "sp" | "wsp" | "fp" | "lr") {
             return true;
         }
@@ -5796,7 +5862,7 @@ fn shrink_wrap(lines: Vec<String>, kinds: Vec<LineKind>) -> (Vec<String>, Vec<Li
 /// `line` with its branch target `old` (the last operand) replaced by `new`.
 fn replace_label_operand(line: &str, old: &str, new: &str) -> String {
     match line.rfind(old) {
-        Some(p) if line[p + old.len()..].trim().is_empty() => format!("{}{}", &line[..p], new),
+        Some(p) if line[p + old.len()..].trim_fast().is_empty() => format!("{}{}", &line[..p], new),
         _ => line.to_string(),
     }
 }
@@ -5815,7 +5881,7 @@ fn shrink_wrap_plan(lines: &[String], kinds: &[LineKind], start: usize, end: usi
     let mut i = 0;
     while i < live.len() {
         let k = live[i];
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         if (kinds[k] == LineKind::Label && !t.starts_with(".L")) || t == ".cfi_startproc" || t.starts_with(".loc ")
             || t.starts_with(".globl") || t.starts_with(".p2align") || t.starts_with(".type") {
             i += 1;
@@ -5824,7 +5890,7 @@ fn shrink_wrap_plan(lines: &[String], kinds: &[LineKind], start: usize, end: usi
         break;
     }
     let first = *live.get(i)?;
-    let size: i64 = lines[first].trim().strip_prefix("stp x29, x30, [sp, #-")?.strip_suffix("]!")?.parse().ok()?;
+    let size: i64 = lines[first].trim_fast().strip_prefix("stp x29, x30, [sp, #-")?.strip_suffix("]!")?.parse().ok()?;
     let callee_saved_store = |t: &str| {
         let Some((m, ops)) = split_insn(t) else { return false };
         if !matches!(m, "stp" | "str") || !ops.contains("[sp, #") || ops.contains("]!") || !ops.ends_with(']') {
@@ -5837,7 +5903,7 @@ fn shrink_wrap_plan(lines: &[String], kinds: &[LineKind], start: usize, end: usi
     i += 1;
     while i < live.len() {
         let k = live[i];
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         let ok = t.starts_with(".cfi_def_cfa_offset") || t.starts_with(".cfi_offset") || t.starts_with(".cfi_def_cfa_register")
             || t == "mov x29, sp" || callee_saved_store(t)
             || (t.starts_with("sub sp, sp, #") && !t[13..].contains(','));
@@ -5847,7 +5913,7 @@ fn shrink_wrap_plan(lines: &[String], kinds: &[LineKind], start: usize, end: usi
         prologue.push(k);
         i += 1;
     }
-    if !prologue.iter().any(|&k| lines[k].trim() == "mov x29, sp") {
+    if !prologue.iter().any(|&k| lines[k].trim_fast() == "mov x29, sp") {
         return None;
     }
     let pop = format!("ldp x29, x30, [sp], #{size}");
@@ -5856,7 +5922,7 @@ fn shrink_wrap_plan(lines: &[String], kinds: &[LineKind], start: usize, end: usi
     let mut cur = WrapBlock { lines: Vec::new(), label: None, targets: Vec::new(), falls_through: true, epilogue: Vec::new() };
     let mut open = false;
     for &k in &live[i..] {
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         if t == ".cfi_endproc" || t.starts_with(".size") {
             continue;
         }
@@ -5911,7 +5977,7 @@ fn shrink_wrap_plan(lines: &[String], kinds: &[LineKind], start: usize, end: usi
         .filter_map(|(b, blk)| blk.label.as_deref().map(|l| (l, b))).collect();
     let needs: Vec<bool> = blocks.iter().map(|blk| {
         blk.lines.iter().any(|&k| !blk.epilogue.contains(&k)
-            && (lines[k].trim().starts_with(".cfi_") || (!lines[k].trim().starts_with('.') && needs_frame(&lines[k], kinds[k]))))
+            && (lines[k].trim_fast().starts_with(".cfi_") || (!lines[k].trim_fast().starts_with('.') && needs_frame(&lines[k], kinds[k]))))
     }).collect();
     // The fast blocks: the longest run of blocks from the entry that need no
     // frame, branch only among themselves or to the block after them (where
@@ -5973,7 +6039,7 @@ fn epilogue_before(lines: &[String], block: &[usize], pop: &str) -> Option<Vec<u
     let mut epilogue = Vec::new();
     let mut saw_pop = false;
     for &k in block[..block.len() - 1].iter().rev() {
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         let restore = split_insn(t).is_some_and(|(m, ops)| {
             matches!(m, "ldp" | "ldr") && ops.contains("[sp, #") && ops.ends_with(']')
                 && ops.split(", [").next().unwrap_or("").split(", ")
@@ -6007,7 +6073,7 @@ fn omit_leaf_frames(lines: &[String], kinds: &mut [LineKind], n: usize) {
         }
         let start = i + 1;
         let mut end = start;
-        while end < n && !lines[end].trim().starts_with(".size ") && !is_function_start(&lines[end]) {
+        while end < n && !lines[end].trim_fast().starts_with(".size ") && !is_function_start(&lines[end]) {
             end += 1;
         }
         omit_leaf_frame_in(lines, kinds, start, end);
@@ -6029,7 +6095,7 @@ fn omit_leaf_frame_in(lines: &[String], kinds: &mut [LineKind], start: usize, en
         if kinds[k] == LineKind::Nop {
             continue;
         }
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         if !saw_stp {
             // Everything before the frame setup must be the label/directives.
             if let Some(n) = t.strip_prefix("stp x29, x30, [sp, #-").and_then(|r| r.strip_suffix("]!")) {
@@ -6109,7 +6175,7 @@ fn drop_leaf_frame_records(lines: &mut [String], kinds: &mut [LineKind], n: usiz
         }
         let start = i + 1;
         let mut end = start;
-        while end < n && !lines[end].trim().starts_with(".size ") && !is_function_start(&lines[end]) {
+        while end < n && !lines[end].trim_fast().starts_with(".size ") && !is_function_start(&lines[end]) {
             end += 1;
         }
         drop_leaf_frame_record_in(lines, kinds, start, end);
@@ -6152,13 +6218,13 @@ fn drop_leaf_frame_record_in(lines: &mut [String], kinds: &mut [LineKind], start
     let live = |k: usize, kinds: &[LineKind]| kinds[k] != LineKind::Nop;
     // Prologue: stp x29, x30, [sp, #-N]!; CFI; mov x29, sp; .cfi_def_cfa_register x29.
     let mut k = start;
-    while k < end && (!live(k, kinds) || kinds[k] == LineKind::Label || lines[k].trim() == ".cfi_startproc" || lines[k].trim().starts_with(".loc ")) {
+    while k < end && (!live(k, kinds) || kinds[k] == LineKind::Label || lines[k].trim_fast() == ".cfi_startproc" || lines[k].trim_fast().starts_with(".loc ")) {
         k += 1;
     }
     if k >= end {
         return;
     }
-    let Some(size) = lines[k].trim().strip_prefix("stp x29, x30, [sp, #-").and_then(|r| r.strip_suffix("]!")).and_then(|s| s.parse::<i64>().ok()) else { return };
+    let Some(size) = lines[k].trim_fast().strip_prefix("stp x29, x30, [sp, #-").and_then(|r| r.strip_suffix("]!")).and_then(|s| s.parse::<i64>().ok()) else { return };
     if size < 32 || size % 16 != 0 {
         return;
     }
@@ -6169,7 +6235,7 @@ fn drop_leaf_frame_record_in(lines: &mut [String], kinds: &mut [LineKind], start
     k += 1;
     let mut saw_mov = false;
     while k < end {
-        let t = lines[k].trim();
+        let t = lines[k].trim_fast();
         if !live(k, kinds) {
             k += 1;
             continue;
@@ -6195,7 +6261,7 @@ fn drop_leaf_frame_record_in(lines: &mut [String], kinds: &mut [LineKind], start
         if !live(j, kinds) {
             continue;
         }
-        let t = lines[j].trim();
+        let t = lines[j].trim_fast();
         if t == epilogue {
             epilogues.push(j);
             continue;
@@ -6228,12 +6294,12 @@ fn drop_leaf_frame_record_in(lines: &mut [String], kinds: &mut [LineKind], start
     // The first save, right after the record, merges with the sp update when
     // each epilogue restores it just before the record's ldp, nothing between
     // but other restores.
-    let Some(save_at) = (body_start..end).find(|&j| live(j, kinds) && !lines[j].trim().starts_with('.')) else { return };
-    let first_save = lines[save_at].trim().to_string();
+    let Some(save_at) = (body_start..end).find(|&j| live(j, kinds) && !lines[j].trim_fast().starts_with('.')) else { return };
+    let first_save = lines[save_at].trim_fast().to_string();
     // A single register's post-index reaches 255, a pair's 504.
     let saved = ["stp ", "str "].iter().find_map(|mn| {
         let regs = first_save.strip_prefix(mn)?.strip_suffix(", [sp, #16]")?;
-        (!regs.contains("sp") && (*mn == "stp " || m <= 255)).then(|| (mn.trim().to_string(), regs.to_string()))
+        (!regs.contains("sp") && (*mn == "stp " || m <= 255)).then(|| (mn.trim_fast().to_string(), regs.to_string()))
     });
     let restores: Option<Vec<usize>> = saved.as_ref().and_then(|(mn, regs)| {
         let restore = format!("{} {regs}, [sp, #16]", if mn == "stp" { "ldp" } else { "ldr" });
@@ -6244,7 +6310,7 @@ fn drop_leaf_frame_record_in(lines: &mut [String], kinds: &mut [LineKind], start
                 if !live(j, kinds) {
                     continue;
                 }
-                let t = lines[j].trim();
+                let t = lines[j].trim_fast();
                 if t == restore {
                     return Some(j);
                 }
@@ -6348,7 +6414,7 @@ fn sink_compare_past_selects(lines: &mut [String], kinds: &mut [LineKind], n: us
         let Some(("cmp", ops)) = split_insn(&lines[i]) else { continue };
         let (creg, imm) = first_and_rest(ops);
         let Some(c) = gpr_operand(creg).filter(|&c| c <= 28) else { continue };
-        if imm.trim() != "#0" {
+        if imm.trim_fast() != "#0" {
             continue;
         }
         // Back to the cset of C, over plain code.
@@ -6430,7 +6496,7 @@ fn fuse_cset_into_csel(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
         }
         let Some(("cmp", ops)) = split_insn(&lines[i]) else { continue };
         let (creg, imm) = first_and_rest(ops);
-        if imm.trim() != "#0" {
+        if imm.trim_fast() != "#0" {
             continue;
         }
         let Some(c) = gpr_operand(creg) else { continue };
@@ -6463,7 +6529,7 @@ fn fuse_cset_into_csel(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
             if m == "cset" {
                 let (d, rest) = first_and_rest(o);
                 if gpr_operand(d) == Some(c) {
-                    cc = Some(rest.trim().to_string());
+                    cc = Some(rest.trim_fast().to_string());
                 }
                 break;
             }
@@ -6503,7 +6569,7 @@ fn fold_low_mask_bound_into_shift(lines: &mut [String], kinds: &mut [LineKind], 
     for i in 0..n {
         let Some(("mov", ops)) = split_insn(&lines[i]) else { continue };
         let (t, imm) = first_and_rest(ops);
-        let Some(v) = parse_imm(imm.trim()) else { continue };
+        let Some(v) = parse_imm(imm.trim_fast()) else { continue };
         let k = (v + 1).trailing_zeros();
         if v < 4096 || v.wrapping_add(1) & v != 0 || k >= 64 {
             continue;
@@ -6517,7 +6583,7 @@ fn fold_low_mask_bound_into_shift(lines: &mut [String], kinds: &mut [LineKind], 
         let Some(("cmp", cops)) = split_insn(&lines[c]) else { continue };
         let (a, rhs) = first_and_rest(cops);
         let Some(an) = gpr_operand(a) else { continue };
-        if gpr_operand(rhs.trim()) != Some(tn) || an == tn || a.starts_with('w') != t.starts_with('w')
+        if gpr_operand(rhs.trim_fast()) != Some(tn) || an == tn || a.starts_with('w') != t.starts_with('w')
             || (t.starts_with('w') && k >= 32) {
             continue;
         }
@@ -6532,7 +6598,7 @@ fn fold_low_mask_bound_into_shift(lines: &mut [String], kinds: &mut [LineKind], 
             continue;
         }
         live = None;
-        let (shift, branch) = (format!("    lsr {}, {}, #{}", t, a, k), format!("    {} {}, {}", op, t, bops.trim()));
+        let (shift, branch) = (format!("    lsr {}, {}, #{}", t, a, k), format!("    {} {}, {}", op, t, bops.trim_fast()));
         lines[i] = shift;
         lines[b] = branch;
         kinds[i] = classify_line(&lines[i]);
@@ -6552,7 +6618,7 @@ fn fold_zero_compare_into_cbz(lines: &mut [String], kinds: &mut [LineKind], n: u
     for c in 0..n {
         let Some(("cmp", ops)) = split_insn(&lines[c]) else { continue };
         let (z, b) = first_and_rest(ops);
-        let b = b.trim();
+        let b = b.trim_fast();
         let (Some(zn), Some(bn)) = (gpr_operand(z), gpr_operand(b)) else { continue };
         if zn == bn || z.starts_with('w') != b.starts_with('w') {
             continue;
@@ -6577,7 +6643,7 @@ fn fold_zero_compare_into_cbz(lines: &mut [String], kinds: &mut [LineKind], n: u
             if info.defs & (1 << zn) != 0 {
                 zero = split_insn(&lines[k]).is_some_and(|(m, o)| {
                     let (d, v) = first_and_rest(o);
-                    m == "mov" && gpr_operand(d) == Some(zn) && v.trim() == "#0"
+                    m == "mov" && gpr_operand(d) == Some(zn) && v.trim_fast() == "#0"
                 });
                 break;
             }
@@ -6601,7 +6667,7 @@ fn fold_zero_compare_into_cbz(lines: &mut [String], kinds: &mut [LineKind], n: u
         if !flags_dead_after(lines, kinds, j + 1, n) {
             continue;
         }
-        let branch = format!("    {} {}, {}", op, b, bops.trim());
+        let branch = format!("    {} {}, {}", op, b, bops.trim_fast());
         lines[j] = branch;
         kinds[j] = classify_line(&lines[j]);
         kinds[c] = LineKind::Nop;
@@ -6644,7 +6710,7 @@ fn fuse_cset_into_branch(lines: &mut [String], kinds: &mut [LineKind], n: usize)
             if mk == "cset" {
                 let (d, rest) = first_and_rest(o);
                 if gpr_operand(d) == Some(c) {
-                    cc = Some(rest.trim().to_string());
+                    cc = Some(rest.trim_fast().to_string());
                 }
                 break;
             }
@@ -6656,7 +6722,7 @@ fn fuse_cset_into_branch(lines: &mut [String], kinds: &mut [LineKind], n: usize)
         let Some(cc) = cc else { continue };
         let new_cc = if m == "cbnz" { Some(cc.as_str()) } else { invert_condition(&cc) };
         let Some(new_cc) = new_cc else { continue };
-        lines[i] = format!("    b.{} {}", new_cc, target.trim());
+        lines[i] = format!("    b.{} {}", new_cc, target.trim_fast());
         kinds[i] = classify_line(&lines[i]);
         changed = true;
     }
@@ -6772,7 +6838,7 @@ fn eliminate_low_half_only_extends(lines: &[String], kinds: &mut [LineKind], n: 
             let Some((dest, srcs, mnemonic)) = split_rw(&lines[k], kinds[k]) else { break };
             // A register shift amount uses only its low 6 bits.
             let srcs = match (mnemonic.as_str(), srcs.rsplit_once(',')) {
-                ("lsl" | "lsr" | "asr" | "ror", Some((value, amount))) if gpr_operand(amount.trim()).is_some() =>
+                ("lsl" | "lsr" | "asr" | "ror", Some((value, amount))) if gpr_operand(amount.trim_fast()).is_some() =>
                     value.to_string(),
                 _ => srcs,
             };
@@ -6827,7 +6893,7 @@ fn fold_shift_into_operand(lines: &mut [String], kinds: &mut [LineKind], n: usiz
                 continue;
             }
             if split_insn(&lines[j]).is_some_and(|(m, o)| matches!(m, "add" | "sub" | "orr" | "and" | "eor")
-                                                       && o.split(',').any(|r| r.trim() == t_name)) {
+                                                       && o.split(',').any(|r| r.trim_fast() == t_name)) {
                 break;
             }
             let info = line_info(&lines[j], kinds[j], &|_| None);
@@ -6889,7 +6955,7 @@ fn fold_offset_into_global_addr(lines: &mut [String], kinds: &mut [LineKind], n:
         }
         let Some(("adrp", ops)) = split_insn(&lines[i]) else { continue };
         let (t_name, sym) = first_and_rest(ops);
-        let (t_name, sym) = (t_name.to_string(), sym.trim().to_string());
+        let (t_name, sym) = (t_name.to_string(), sym.trim_fast().to_string());
         let Some(t) = gpr_operand(&t_name) else { continue };
         let plain_symbol = !sym.is_empty() && regs_in(&sym) == 0
             && sym.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$'));
@@ -6966,7 +7032,7 @@ fn fold_index_into_mem(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
                 j += 1;
                 continue;
             }
-            if split_insn(&lines[j]).is_some_and(|(_, o)| first_and_rest(o).1.trim() == format!("[{}]", p[0])) {
+            if split_insn(&lines[j]).is_some_and(|(_, o)| first_and_rest(o).1.trim_fast() == format!("[{}]", p[0])) {
                 break;
             }
             let info = line_info(&lines[j], kinds[j], &|_| None);
@@ -6983,7 +7049,7 @@ fn fold_index_into_mem(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
         }
         let Some((m, mops)) = split_insn(&lines[j]) else { continue };
         let (reg, addr) = first_and_rest(mops);
-        if addr.trim() != format!("[{}]", p[0]) {
+        if addr.trim_fast() != format!("[{}]", p[0]) {
             continue;
         }
         let is_load = m.starts_with("ld");
@@ -7056,7 +7122,7 @@ fn fold_scale_into_mem(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
                 j += 1;
                 continue;
             }
-            if split_insn(&lines[j]).is_some_and(|(_, o)| first_and_rest(o).1.trim().ends_with(&suffix)) {
+            if split_insn(&lines[j]).is_some_and(|(_, o)| first_and_rest(o).1.trim_fast().ends_with(&suffix)) {
                 break;
             }
             let info = line_info(&lines[j], kinds[j], &|_| None);
@@ -7073,7 +7139,7 @@ fn fold_scale_into_mem(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
         }
         let Some((m, mops)) = split_insn(&lines[j]) else { continue };
         let (reg, addr) = first_and_rest(mops);
-        let addr = addr.trim();
+        let addr = addr.trim_fast();
         let Some(base) = addr.strip_prefix('[').and_then(|r| r.strip_suffix(&suffix)) else { continue };
         if !base.starts_with('x') || base == p[0] || gpr_operand(base).is_none() {
             continue;
@@ -7142,7 +7208,7 @@ fn call_uses(lines: &[String], kinds: &[LineKind], k: usize, start: usize) -> Op
         }
         i -= 1;
         if let Some(m) = lines[i].strip_prefix(CALL_USES_PREFIX) {
-            return u32::from_str_radix(m.trim().trim_start_matches("0x"), 16).ok();
+            return u32::from_str_radix(m.trim_fast().trim_start_matches("0x"), 16).ok();
         }
         if matches!(kinds[i], LineKind::Label | LineKind::Call | LineKind::Branch | LineKind::CondBranch
             | LineKind::CmpBranch | LineKind::Ret) {
@@ -7187,7 +7253,7 @@ struct LineInfo {
 }
 
 fn last_operand(ops: &str) -> &str {
-    ops.rsplit(',').next().unwrap_or("").trim()
+    ops.rsplit(',').next().unwrap_or("").trim_fast()
 }
 
 fn line_info(line: &str, kind: LineKind, label_index: &dyn Fn(&str) -> Option<usize>) -> LineInfo {
@@ -7201,7 +7267,7 @@ fn line_info(line: &str, kind: LineKind, label_index: &dyn Fn(&str) -> Option<us
             return simple(uses, 0);
         }
         LineKind::Branch => {
-            let target = if mnemonic == "b" { label_index(ops.trim()) } else { None };
+            let target = if mnemonic == "b" { label_index(ops.trim_fast()) } else { None };
             // An unknown target (indirect, tail call, outside label) needs everything.
             let uses = if target.is_some() { 0 } else { ALL_REGS };
             return LineInfo { uses, defs: 0, flow: Flow::Jump { target, falls_through: false }, deletable_dest: None };
@@ -7231,7 +7297,7 @@ fn line_info(line: &str, kind: LineKind, label_index: &dyn Fn(&str) -> Option<us
     // symbol name is not a register. Left to the fallback below this read
     // every register, and so kept them all live on every path to it.
     if mnemonic == "ldr" && srcs.contains(":got_lo12:") {
-        let base = srcs.trim().strip_prefix('[').map(|m| first_and_rest(m).0);
+        let base = srcs.trim_fast().strip_prefix('[').map(|m| first_and_rest(m).0);
         if let (Some(d), Some(b)) = (gpr_operand(dest), base.and_then(gpr_operand)) {
             return LineInfo { uses: 1 << b, defs: 1 << d, flow: Flow::Next, deletable_dest: Some(d) };
         }
@@ -7395,7 +7461,7 @@ fn coalesce_arg_copies(lines: &mut [String], kinds: &mut [LineKind], n: usize) -
             // in other temporaries across it: as a call changing x0-x18, a value
             // of x10 read after it looked written by it, and `mov x1, x10`
             // before a later call was renamed away.
-            let tlv = call && lines[k].trim() == "blr x16" && k > start && lines[k - 1].trim() == "ldr x16, [x0]";
+            let tlv = call && lines[k].trim_fast() == "blr x16" && k > start && lines[k - 1].trim_fast() == "ldr x16, [x0]";
             defs.push(if tlv {
                 info.defs | TLV_CALL_CLOBBERS
             } else if call {
@@ -7743,7 +7809,7 @@ impl LineRegs {
 }
 
 fn is_function_start(line: &str) -> bool {
-    let t = line.trim();
+    let t = line.trim_fast();
     t.starts_with(".type ") && t.ends_with("%function")
 }
 
@@ -7782,18 +7848,18 @@ fn jump_table_targets(lines: &[String], kinds: &[LineKind], k: usize, end: usize
     while i > 0 && prev.len() < 3 {
         i -= 1;
         if kinds[i] != LineKind::Nop {
-            prev.push(lines[i].trim());
+            prev.push(lines[i].trim_fast());
         }
     }
-    let r = reg.trim();
+    let r = reg.trim_fast();
     let [add, ldr, adr] = prev[..] else { return None };
     let (Some(("add", add_ops)), Some(("ldr", ldr_ops)), Some(("adr", adr_ops))) = (split_insn(add), split_insn(ldr), split_insn(adr)) else { return None };
     let (idx, table) = first_and_rest(adr_ops);
     let (off, mem) = first_and_rest(ldr_ops);
-    if idx != r || add_ops != format!("{}, {}, {}, sxtw", r, r, off) || !mem.trim().starts_with(&format!("[{}, ", r)) {
+    if idx != r || add_ops != format!("{}, {}, {}, sxtw", r, r, off) || !mem.trim_fast().starts_with(&format!("[{}, ", r)) {
         return None;
     }
-    let t = label_index(table.trim())?;
+    let t = label_index(table.trim_fast())?;
     if t >= end || kinds[t] != LineKind::Label {
         return None;
     }
@@ -7805,13 +7871,13 @@ fn table_entries(lines: &[String], j: usize, end: usize, label_index: &dyn Fn(&s
     let table = label_name(&lines[j])?;
     let mut targets = Vec::new();
     for line in &lines[j + 1..end] {
-        let entry = line.trim();
+        let entry = line.trim_fast();
         let Some(expr) = entry.strip_prefix(".word ").or_else(|| entry.strip_prefix(".long ")) else { break };
         let (target, base) = expr.split_once(" - ")?;
-        if base.trim() != table {
+        if base.trim_fast() != table {
             return None;
         }
-        targets.push(label_index(target.trim())?);
+        targets.push(label_index(target.trim_fast())?);
     }
     (!targets.is_empty()).then_some(targets)
 }
@@ -8010,7 +8076,7 @@ fn x_form_reads(line: &str, kind: LineKind) -> Option<RegSet> {
     };
     // A register shift amount uses only its low 6 bits.
     let reads = match (mnemonic, reads.rsplit_once(',')) {
-        ("lsl" | "lsr" | "asr" | "ror", Some((value, amount))) if gpr_operand(amount.trim()).is_some() =>
+        ("lsl" | "lsr" | "asr" | "ror", Some((value, amount))) if gpr_operand(amount.trim_fast()).is_some() =>
             value.to_string(),
         _ => reads,
     };
@@ -8245,7 +8311,7 @@ fn function_ranges(lines: &[String], n: usize) -> Vec<(usize, usize)> {
         }
         let start = i + 1;
         let mut end = start;
-        while end < n && !lines[end].trim().starts_with(".size ") && !is_function_start(&lines[end]) {
+        while end < n && !lines[end].trim_fast().starts_with(".size ") && !is_function_start(&lines[end]) {
             end += 1;
         }
         ranges.push((start, end));
@@ -8304,7 +8370,7 @@ fn global_dead_store_elimination(lines: &[String], kinds: &mut [LineKind], n: us
         if kinds[i] == LineKind::Nop {
             continue;
         }
-        let trimmed = lines[i].trim();
+        let trimmed = lines[i].trim_fast();
         // Check for address-of-sp patterns:
         // - `add xN, sp, #offset` (common for array/struct address)
         // - `mov xN, sp` (copying stack pointer)
@@ -8316,7 +8382,7 @@ fn global_dead_store_elimination(lines: &[String], kinds: &mut [LineKind], n: us
             // Check it's actually "mov xN, sp" not "mov sp, xN"
             if let Some(rest) = trimmed.strip_prefix("mov ") {
                 if let Some((_, src)) = rest.split_once(", ") {
-                    if src.trim() == "sp" {
+                    if src.trim_fast() == "sp" {
                         return false;
                     }
                 }
@@ -8340,7 +8406,7 @@ fn global_dead_store_elimination(lines: &[String], kinds: &mut [LineKind], n: us
             }
             _ => {
                 // Check for loads in Other instructions (e.g., ldp, ldrb, ldrh, etc.)
-                let trimmed = lines[i].trim();
+                let trimmed = lines[i].trim_fast();
                 let load_size = if trimmed.starts_with("ldp ") {
                     Some(16) // ldp loads two 8-byte registers
                 } else if trimmed.starts_with("ldr x") || trimmed.starts_with("ldur x") {
