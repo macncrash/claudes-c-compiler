@@ -2,7 +2,7 @@
  "meta": {
   "platform": "darwin-arm64",
   "date": "2026-11-23",
-  "ccc_rev": "c2d52736",
+  "ccc_rev": "75e32c17",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -773,6 +773,9 @@
    "status": "pass"
   },
   "cases/block_pointer_declarations": {
+   "status": "pass"
+  },
+  "cases/bool_temp_widening_and_bounds": {
    "status": "pass"
   },
   "cases/builtin_constant_p_locals": {
@@ -5868,7 +5871,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16f5d70cf 0x16f5d70cf 0x16f5d70cf 0x16f5d70cf'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16bacb0cf 0x16bacb0cf 0x16bacb0cf 0x16bacb0cf'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
