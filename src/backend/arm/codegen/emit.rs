@@ -1233,6 +1233,47 @@ impl ArmCodegen {
         }
     }
 
+    /// Load the last `n` (1..=8) bytes of a by-value struct, at `base + offset`,
+    /// zero-extended into the x register `dest`, reading exactly `n` bytes: a
+    /// full `ldr` of a shorter tail reads past the object and faults when the
+    /// object ends a mapped page. `base` must be an x register other than
+    /// `dest`; it is clobbered (it holds the second piece of a 3-, 5-, 6- or
+    /// 7-byte tail), so this has to be the last load through it.
+    pub(super) fn emit_load_struct_tail(&mut self, dest: &str, base: &str, mut offset: i64, n: usize) {
+        if n >= 8 {
+            self.emit_load_from_reg(dest, base, offset, "ldr");
+            return;
+        }
+        if offset > 240 {
+            // keep every piece within reach of the unscaled and byte forms
+            if offset <= 4095 {
+                self.state.emit_fmt(format_args!("    add {base}, {base}, #{offset}"));
+            } else {
+                self.load_large_imm(dest, offset);
+                self.state.emit_fmt(format_args!("    add {base}, {base}, {dest}"));
+            }
+            offset = 0;
+        }
+        let wd = dest.replacen('x', "w", 1);
+        let wb = base.replacen('x', "w", 1);
+        // (first load, then: second load, its offset, its shift)
+        let (first, second): (&str, Option<(&str, i64, u32)>) = match n {
+            1 => ("ldrb", None),
+            2 => ("ldrh", None),
+            3 => ("ldrh", Some(("ldrb", 2, 16))),
+            4 => ("ldr", None),
+            5 => ("ldr", Some(("ldrb", 4, 32))),
+            6 => ("ldr", Some(("ldrh", 4, 32))),
+            // bytes 3..7 overlap byte 3 of the first load with the same value
+            _ => ("ldr", Some(("ldur", 3, 24))),
+        };
+        self.state.emit_fmt(format_args!("    {first} {wd}, [{base}, #{offset}]"));
+        if let Some((op, delta, shift)) = second {
+            self.state.emit_fmt(format_args!("    {op} {wb}, [{base}, #{}]", offset + delta));
+            self.state.emit_fmt(format_args!("    orr {dest}, {dest}, {base}, lsl #{shift}"));
+        }
+    }
+
     /// Load an immediate into a register using the most efficient sequence.
     /// Handles all 64-bit values including negatives via MOVZ/MOVK or MOVN/MOVK.
     pub(super) fn load_large_imm(&mut self, reg: &str, val: i64) {
@@ -1904,9 +1945,11 @@ impl ArmCodegen {
                 CallArgClass::StructByValReg { base_reg_idx, size } => {
                     let regs_needed = if size <= 8 { 1 } else { 2 };
                     self.emit_load_arg_to_reg(arg, "x17", slot_adjust, 0, needs_adjusted_load);
-                    self.state.emit_fmt(format_args!("    ldr {}, [x17]", ARM_ARG_REGS[base_reg_idx]));
                     if regs_needed > 1 {
-                        self.state.emit_fmt(format_args!("    ldr {}, [x17, #8]", ARM_ARG_REGS[base_reg_idx + 1]));
+                        self.state.emit_fmt(format_args!("    ldr {}, [x17]", ARM_ARG_REGS[base_reg_idx]));
+                        self.emit_load_struct_tail(ARM_ARG_REGS[base_reg_idx + 1], "x17", 8, size - 8);
+                    } else {
+                        self.emit_load_struct_tail(ARM_ARG_REGS[base_reg_idx], "x17", 0, size.max(1));
                     }
                 }
                 CallArgClass::StructHfaReg { first_fp_idx, count, elem_size, .. } => {

@@ -120,7 +120,11 @@ impl ArmCodegen {
                         }
                         for qi in 0..n_dwords {
                             let src_off = (qi * 8) as i64;
-                            self.emit_load_from_reg("x1", "x0", src_off, "ldr");
+                            if qi + 1 == n_dwords && size % 8 != 0 {
+                                self.emit_load_struct_tail("x1", "x0", src_off, size % 8);
+                            } else {
+                                self.emit_load_from_reg("x1", "x0", src_off, "ldr");
+                            }
                             self.emit_store_to_raw_sp("x1", stack_offset + src_off, "str");
                         }
                         stack_offset += (n_dwords as i64) * 8;

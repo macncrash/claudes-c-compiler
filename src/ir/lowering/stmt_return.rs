@@ -186,11 +186,11 @@ impl Lowerer {
         // Load high bytes
         let hi_ptr = self.fresh_value();
         self.emit(Instruction::GetElementPtr { dest: hi_ptr, base: addr, offset: Operand::Const(IrConst::I64(8)), ty: IrType::I64 });
-        let hi = self.fresh_value();
-        self.emit(Instruction::Load { dest: hi, ptr: hi_ptr, ty: IrType::I64 , seg_override: AddressSpace::Default, volatile: false, alias: AliasClass::ANY });
+        // exactly the bytes the struct has: a full load would read past it
+        let hi = self.emit_packed_struct_load(hi_ptr, struct_size - 8);
         // Pack into I128: (hi << 64) | lo (zero-extend both halves)
         let hi_wide = self.fresh_value();
-        self.emit(Instruction::Cast { dest: hi_wide, src: Operand::Value(hi), from_ty: IrType::U64, to_ty: IrType::I128 });
+        self.emit(Instruction::Cast { dest: hi_wide, src: hi, from_ty: IrType::U64, to_ty: IrType::I128 });
         let lo_wide = self.fresh_value();
         self.emit(Instruction::Cast { dest: lo_wide, src: Operand::Value(lo), from_ty: IrType::U64, to_ty: IrType::I128 });
         let shifted = self.fresh_value();
@@ -223,9 +223,7 @@ impl Lowerer {
             return None;
         }
         let addr = self.get_struct_base_addr(e);
-        let dest = self.fresh_value();
-        self.emit(Instruction::Load { dest, ptr: addr, ty: IrType::I64 , seg_override: AddressSpace::Default, volatile: false, alias: AliasClass::ANY });
-        Some(Operand::Value(dest))
+        Some(self.emit_packed_struct_load(addr, struct_size))
     }
 
     /// Try returning a complex expression from a complex-returning function.

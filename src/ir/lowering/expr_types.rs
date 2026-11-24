@@ -136,6 +136,50 @@ impl Lowerer {
         }
     }
 
+    /// Load a struct of `size` (1..=8) bytes at `ptr` packed into an I64
+    /// (zero-extended), reading exactly `size` bytes: an 8-byte load of a
+    /// smaller object reads past its end, which faults when the object is
+    /// the last thing on a mapped page.
+    pub(super) fn emit_packed_struct_load(&mut self, ptr: crate::ir::reexports::Value, size: usize) -> crate::ir::reexports::Operand {
+        use crate::ir::reexports::{Instruction, IrBinOp, Operand};
+        use crate::common::types::{AddressSpace, AliasClass};
+        let pieces: &[(usize, IrType)] = match size {
+            1 => &[(0, IrType::U8)],
+            2 => &[(0, IrType::U16)],
+            3 => &[(0, IrType::U16), (2, IrType::U8)],
+            4 => &[(0, IrType::U32)],
+            5 => &[(0, IrType::U32), (4, IrType::U8)],
+            6 => &[(0, IrType::U32), (4, IrType::U16)],
+            7 => &[(0, IrType::U32), (4, IrType::U16), (6, IrType::U8)],
+            _ => &[(0, IrType::I64)],
+        };
+        let mut acc: Option<Operand> = None;
+        for &(off, ty) in pieces {
+            let src = if off == 0 {
+                ptr
+            } else {
+                let d = self.fresh_value();
+                self.emit(Instruction::GetElementPtr { dest: d, base: ptr, offset: Operand::Const(IrConst::ptr_int(off as i64)), ty });
+                d
+            };
+            let dest = self.fresh_value();
+            self.emit(Instruction::Load { dest, ptr: src, ty, seg_override: AddressSpace::Default, volatile: false, alias: AliasClass::ANY });
+            let mut part = Operand::Value(dest);
+            if ty != IrType::I64 {
+                part = self.emit_implicit_cast(part, ty, IrType::I64);
+            }
+            if off != 0 {
+                let k = Operand::Const(IrConst::I64((off * 8) as i64));
+                part = Operand::Value(self.emit_binop_val(IrBinOp::Shl, part, k, IrType::I64));
+            }
+            acc = Some(match acc {
+                None => part,
+                Some(a) => Operand::Value(self.emit_binop_val(IrBinOp::Or, a, part, IrType::I64)),
+            });
+        }
+        acc.expect("at least one piece")
+    }
+
     pub(super) fn packed_store_type(size: usize) -> IrType {
         match size {
             1 => IrType::I8,
