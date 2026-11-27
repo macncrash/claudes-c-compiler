@@ -320,4 +320,5 @@ def main():
     print('done %d bad %d skipped %d' % (COUNT, bad, skipped))
 
 
-main()
+if __name__ == "__main__":
+    main()
