@@ -43,6 +43,7 @@ objects; a ccc-only build cannot show a calling-convention mismatch.
 | script | area |
 |---|---|
 | `rtfuzz` | integer arithmetic on runtime values (narrowing, div/rem, shifts) |
+| `rngfz` | values with a known range (masks, unsigned shifts, remainders, compares, small casts, bitfields) through cast chains of every width, then switched on, compared, tested and indexed; UBSan-vetted with RNGFZ_UBSAN=1 |
 | `cfuzz` | constant folding against run-time evaluation (ccc only) |
 | `ffuzz` | constant folding of floating-point expressions against run time |
 | `fpfuzz` | floating point on runtime values, NaN/inf/-0/subnormals |

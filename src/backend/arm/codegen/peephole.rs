@@ -1184,7 +1184,11 @@ fn eliminate_adjacent_store_load(lines: &mut [String], kinds: &mut [LineKind], n
             // slot (a parameter's slot written by the prologue and by its
             // value's spill, `str x2, [sp, #96]; str x3, [sp, #104]` twice):
             // the first store goes. Only straight-line code, and nothing
-            // else naming sp, may come between.
+            // else naming sp, may come between, and nothing reading memory:
+            // the slot's address may have been taken before (`add x0, sp,
+            // #16` passed to a call that keeps it), so a load through any
+            // register may read it (`ldr w15, [x11]` with x11 that address).
+            // A store through a pointer between the two reads nothing.
             let mut k = i + 1;
             let mut scanned = 0;
             while k < n && scanned < MAX_STORE_OVER_SCAN {
@@ -1209,7 +1213,9 @@ fn eliminate_adjacent_store_load(lines: &mut [String], kinds: &mut [LineKind], n
                     | LineKind::Call | LineKind::Ret => break,
                     _ => {
                         let t = &lines[k];
-                        if t.contains("sp") || classify_access(t, kinds[k]) == Access::Barrier {
+                        let reads_memory = t.contains('[')
+                            && !split_insn(t).is_some_and(|(m, _)| matches!(m, "str" | "strb" | "strh" | "stur" | "sturb" | "sturh" | "stp"));
+                        if t.contains("sp") || reads_memory || classify_access(t, kinds[k]) == Access::Barrier {
                             break;
                         }
                     }
@@ -8881,6 +8887,19 @@ mod tests {
         };
         assert!(first_store_goes(MAX_STORE_OVER_SCAN - 1));
         assert!(!first_store_goes(MAX_STORE_OVER_SCAN));
+    }
+
+    #[test]
+    fn test_store_over_kept_when_a_load_may_read_the_slot() {
+        // The slot's address went to a call that kept it in x11's source:
+        // the load through x11 between the stores reads the first one.
+        let input = ".type f, %function\nf:\n    stp x29, x30, [sp, #-32]!\n    mov x29, sp\n    add x0, sp, #16\n    bl g\n    ldr x11, [x19]\n    ldr w0, [sp, #16]\n    add w1, w0, #1\n    str w1, [sp, #16]\n    ldr w2, [x11]\n    add w3, w0, #2\n    str w3, [sp, #16]\n    add w0, w2, w3\n    ldp x29, x30, [sp], #32\n    ret\n.size f, .-f\n";
+        let result = peephole_optimize(input.to_string());
+        assert!(result.contains("str w1, [sp, #16]"), "{}", result);
+        // A store through a pointer between them reads nothing: still dropped.
+        let input = input.replace("ldr w2, [x11]", "str w0, [x11]").replace("add w0, w2, w3", "add w0, w0, w3");
+        let result = peephole_optimize(input);
+        assert!(!result.contains("str w1, [sp, #16]"), "{}", result);
     }
 
     #[test]
