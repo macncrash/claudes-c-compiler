@@ -1739,9 +1739,15 @@ fn resolve_value_globally(func: &IrFunction, v: Value, val_map: &FxHashMap<Value
             let result = op.eval_i64(ty.truncate_i64(l), ty.truncate_i64(r));
             Some(IrConst::I32(if result { 1 } else { 0 }))
         }
-        Instruction::Cast { src: Operand::Const(c), .. } => Some(*c),
-        Instruction::Cast { src: Operand::Value(sv), .. } => {
-            resolve_value_globally(func, *sv, val_map, depth + 1)
+        // A cast changes the value: `(short)(unsigned short)65536` is 0, not
+        // 65536. Integer casts are a truncation to the source type and then
+        // to the target; float and 128-bit ones are not followed.
+        Instruction::Cast { src, from_ty, to_ty, .. } => {
+            if from_ty.is_float() || to_ty.is_float() || from_ty.is_128bit() || to_ty.is_128bit() {
+                return None;
+            }
+            let v = resolve_operand_globally(func, src, val_map, depth + 1)?;
+            Some(IrConst::from_i64(to_ty.truncate_i64(from_ty.truncate_i64(v)), *to_ty))
         }
         Instruction::Select { cond, true_val, false_val, .. } => {
             let cond_val = resolve_operand_globally(func, cond, val_map, depth + 1)?;

@@ -44,6 +44,8 @@ objects; a ccc-only build cannot show a calling-convention mismatch.
 |---|---|
 | `rtfuzz` | integer arithmetic on runtime values (narrowing, div/rem, shifts) |
 | `rngfz` | values with a known range (masks, unsigned shifts, remainders, compares, small casts, bitfields) through cast chains of every width, then switched on, compared, tested and indexed; UBSan-vetted with RNGFZ_UBSAN=1 |
+| `escfz` | locals whose address a callee keeps (global, out-parameter, struct), read and written directly and through the alias, and changed by calls through it, in straight lines, loops and branches; UBSan/ASan-vetted with ESCFZ_UBSAN=1 |
+| `idfz` | instruction-selection idioms nested in each other over edge values of every width: rotates, mask-and-shift bit-field extract and insert, selects of a value and its increment, complement and negation, compare chains, min/max/abs, multiply-add and high-half multiplies, and-not, shifted and extended operands, division and multiply by constants; UBSan-vetted with IDFZ_UBSAN=1 |
 | `cfuzz` | constant folding against run-time evaluation (ccc only) |
 | `ffuzz` | constant folding of floating-point expressions against run time |
 | `fpfuzz` | floating point on runtime values, NaN/inf/-0/subnormals |

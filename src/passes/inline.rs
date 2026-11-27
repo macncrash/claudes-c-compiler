@@ -989,14 +989,13 @@ fn trace_operand_to_const(
                             }
                             return None;
                         }
-                        Instruction::Cast { src, .. } => {
-                            match src {
-                                Operand::Const(c) => return c.to_i64_exact(),
-                                Operand::Value(v2) => {
-                                    current = v2.0;
-                                    continue;
-                                }
+                        // An integer cast truncates (`(unsigned char)300` is 44).
+                        Instruction::Cast { src, from_ty, to_ty, .. } => {
+                            if from_ty.is_float() || to_ty.is_float() || from_ty.is_128bit() || to_ty.is_128bit() {
+                                return None;
                             }
+                            let v = trace_operand_to_const(src, value_defs, alloca_stores, depth + 1)?;
+                            return Some(to_ty.truncate_i64(from_ty.truncate_i64(v)));
                         }
                         // Binary operations: try to evaluate both sides
                         Instruction::BinOp { op: bin_op, lhs, rhs, .. } => {
