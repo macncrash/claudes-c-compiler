@@ -3903,20 +3903,24 @@ fn drop_mask_of_narrow_value(lines: &mut [String], kinds: &mut [LineKind], n: us
             continue;
         }
         if d == s {
+            lines[i].clear();
             kinds[i] = LineKind::Nop;
+            live = None;
         } else {
-            let live = live.get_or_insert_with(|| live_out_all(lines, kinds, n));
+            let live_out = live.get_or_insert_with(|| live_out_all(lines, kinds, n));
             let (km, kops) = split_insn(&lines[k]).unwrap();
             let (kd, krest) = first_and_rest(kops);
-            if live[i] & (1 << s) == 0 && between & ((1 << s) | (1 << d)) == 0 {
+            if live_out[i] & (1 << s) == 0 && between & ((1 << s) | (1 << d)) == 0 {
                 let name = if kd.starts_with('w') { wreg_name(d) } else { xreg_name(d) };
                 lines[k] = format!("    {} {},{}", km, name, krest);
                 kinds[k] = classify_line(&lines[k]);
+                lines[i].clear();
                 kinds[i] = LineKind::Nop;
             } else {
                 lines[i] = format!("    mov {}, {}", xreg_name(d), xreg_name(s));
                 kinds[i] = classify_line(&lines[i]);
             }
+            live = None;
         }
         changed = true;
     }
