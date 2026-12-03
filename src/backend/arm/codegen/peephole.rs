@@ -4276,41 +4276,162 @@ fn fuse_mul_into_madd(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
     changed
 }
 
-/// A load or store through a bare base register immediately followed by a
-/// step of that register (`ldr w1, [x20]` then `add x20, x20, #4`) becomes
-/// one post-indexed access (`ldr w1, [x20], #4`), which writes the stepped
-/// base back. Not when a loaded register is the base (unpredictable with
-/// writeback).
+/// A load or store through a bare base register paired with a step of that
+/// register (`add`/`sub xB, xB, #k`) within a few straight-line instructions
+/// that do not mention `xB` becomes one writeback access: access then step
+/// becomes post-indexed `[xB], #±k`, and step then access becomes pre-indexed
+/// `[xB, #±k]!` (skipped when the access could otherwise pair with an adjacent
+/// load or store into `ldp`/`stp`). Never folds when the loaded or stored
+/// register is also the base register (ARMv8-A constrains `n == t` with
+/// writeback as unpredictable).
 fn fold_step_into_access(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bool {
+    const MAX_SKIP: usize = 6;
+    fn parse_bare_access(line: &str) -> Option<(&str, &str, &str, u8)> {
+        let (mn @ ("ldr" | "ldrsw" | "ldrb" | "ldrh" | "ldrsb" | "ldrsh" | "str" | "strb" | "strh"), ops) =
+            split_insn(line)? else { return None };
+        let (rt, mem) = first_and_rest(ops);
+        let base = mem.trim_fast().strip_prefix('[').and_then(|m| m.strip_suffix(']'))?;
+        let b = base.strip_prefix('x').and(gpr_operand(base))?;
+        if gpr_operand(rt) == Some(b) {
+            return None;
+        }
+        Some((mn, rt, base, b))
+    }
+    let parse_step = |line: &str| -> Option<(u8, i64)> {
+        let (op @ ("add" | "sub"), sops) = split_insn(line)? else { return None };
+        let s: Vec<&str> = sops.split(',').map(str::trim).collect();
+        let [d, x, k] = s[..] else { return None };
+        if d != x || !d.starts_with('x') {
+            return None;
+        }
+        let b = gpr_operand(d)?;
+        let k = parse_imm(k)?;
+        let step = if op == "add" && (1..=255).contains(&k) {
+            k as i64
+        } else if op == "sub" && (1..=256).contains(&k) {
+            -(k as i64)
+        } else {
+            return None;
+        };
+        Some((b, step))
+    };
+    let can_skip = |line: &str, kind: LineKind, b: u8| -> bool {
+        if matches!(kind, LineKind::Label | LineKind::Call | LineKind::Branch
+            | LineKind::CondBranch | LineKind::CmpBranch | LineKind::Ret) {
+            return false;
+        }
+        let info = line_info(line, kind, &|_| None);
+        matches!(info.flow, Flow::Next)
+            && info.uses & (1 << b) == 0
+            && info.defs & (1 << b) == 0
+            && !mentions_reg(line, b)
+    };
+    let would_block_pair = |lines: &[String], kinds: &[LineKind], j: usize, mn: &str, rt: &str, base: &str| -> bool {
+        if !matches!(mn, "ldr" | "str") || gpr_operand(rt).is_none() {
+            return false;
+        }
+        let Some(width) = rt.chars().next().filter(|&c| c == 'x' || c == 'w') else { return false };
+        let size = if width == 'x' { 8i64 } else { 4i64 };
+        let mut k = j + 1;
+        let mut seen = 0;
+        while k < n && seen < 4 {
+            if kinds[k] == LineKind::Nop {
+                k += 1;
+                continue;
+            }
+            if matches!(kinds[k], LineKind::Label | LineKind::Call | LineKind::Branch
+                | LineKind::CondBranch | LineKind::CmpBranch | LineKind::Ret) {
+                break;
+            }
+            if let Some((km, kops)) = split_insn(&lines[k]) {
+                if km == mn {
+                    let (krt, kmem) = first_and_rest(kops);
+                    if krt.starts_with(width) && gpr_operand(krt).is_some() {
+                        if let Some(inner) = kmem.trim_fast().strip_prefix('[').and_then(|m| m.strip_suffix(']')) {
+                            if let Some((kb, koff)) = inner.split_once(',') {
+                                if kb.trim_fast() == base
+                                    && koff.trim_fast().strip_prefix('#').and_then(|v| v.parse::<i64>().ok())
+                                        .is_some_and(|off| off == size || off == -size)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            seen += 1;
+            k += 1;
+        }
+        false
+    };
+
     let mut changed = false;
     for i in 0..n {
-        let Some((mn @ ("ldr" | "ldrsw" | "ldrb" | "ldrh" | "ldrsb" | "ldrsh" | "str" | "strb" | "strh"), ops)) =
-            split_insn(&lines[i]) else { continue };
-        let (rt, mem) = first_and_rest(ops);
-        let Some(base) = mem.trim_fast().strip_prefix('[').and_then(|m| m.strip_suffix(']')) else { continue };
-        let Some(b) = base.strip_prefix('x').and(gpr_operand(base)) else { continue };
-        if mn.starts_with("ldr") && gpr_operand(rt) == Some(b) {
+        if kinds[i] == LineKind::Nop {
             continue;
         }
-        let mut j = i + 1;
-        while j < n && kinds[j] == LineKind::Nop {
-            j += 1;
+        if let Some((_, _, _, b)) = parse_bare_access(&lines[i]) {
+            let mut j = i + 1;
+            let mut skipped = 0;
+            let mut found: Option<(usize, i64)> = None;
+            while j < n {
+                if kinds[j] == LineKind::Nop {
+                    j += 1;
+                    continue;
+                }
+                if let Some((b2, step)) = parse_step(&lines[j]) {
+                    if b2 == b {
+                        found = Some((j, step));
+                        break;
+                    }
+                }
+                if skipped == MAX_SKIP || !can_skip(&lines[j], kinds[j], b) {
+                    break;
+                }
+                skipped += 1;
+                j += 1;
+            }
+            if let Some((j, step)) = found {
+                let (mn, rt, base, _) = parse_bare_access(&lines[i]).unwrap();
+                lines[i] = format!("    {} {}, [{}], #{}", mn, rt, base, step);
+                kinds[i] = classify_line(&lines[i]);
+                lines[j].clear();
+                kinds[j] = LineKind::Nop;
+                changed = true;
+            }
+        } else if let Some((b, step)) = parse_step(&lines[i]) {
+            let mut j = i + 1;
+            let mut skipped = 0;
+            let mut found: Option<usize> = None;
+            while j < n {
+                if kinds[j] == LineKind::Nop {
+                    j += 1;
+                    continue;
+                }
+                if let Some((mn, rt, base, b2)) = parse_bare_access(&lines[j]) {
+                    if b2 == b {
+                        if !would_block_pair(lines, kinds, j, mn, rt, base) {
+                            found = Some(j);
+                        }
+                        break;
+                    }
+                }
+                if skipped == MAX_SKIP || !can_skip(&lines[j], kinds[j], b) {
+                    break;
+                }
+                skipped += 1;
+                j += 1;
+            }
+            if let Some(j) = found {
+                let (mn, rt, base, _) = parse_bare_access(&lines[j]).unwrap();
+                lines[j] = format!("    {} {}, [{}, #{}]!", mn, rt, base, step);
+                kinds[j] = classify_line(&lines[j]);
+                lines[i].clear();
+                kinds[i] = LineKind::Nop;
+                changed = true;
+            }
         }
-        if j >= n {
-            continue;
-        }
-        let Some((op @ ("add" | "sub"), sops)) = split_insn(&lines[j]) else { continue };
-        let s: Vec<&str> = sops.split(',').map(str::trim).collect();
-        let [d, x, k] = s[..] else { continue };
-        if d != base || x != base {
-            continue;
-        }
-        let Some(k) = parse_imm(k).filter(|&k| k <= 255) else { continue };
-        let step = if op == "add" { k as i64 } else { -(k as i64) };
-        lines[i] = format!("    {} {}, [{}], #{}", mn, rt, base, step);
-        kinds[i] = classify_line(&lines[i]);
-        kinds[j] = LineKind::Nop;
-        changed = true;
     }
     changed
 }
@@ -4358,10 +4479,21 @@ fn fold_zero_extension_into_user(lines: &mut [String], kinds: &mut [LineKind], n
         let xa = xreg_name(ar);
         let new = match (mn, &q[..]) {
             ("add" | "sub", [c, d, x]) if *x == xa && c.starts_with('x') && d.starts_with('x')
-                && gpr_operand(d) != Some(ar) && *d != "sp" && *c != "sp" =>
+                && gpr_operand(c).is_some() && gpr_operand(d).is_some_and(|r| r != ar) =>
                 format!("    {} {}, {}, {}, uxtw", mn, c, d, wreg_name(br)),
-            ("lsr", [c, x, k]) if *x == xa && c.starts_with('x') && k.starts_with('#') =>
-                format!("    lsr {}, {}, {}", wreg_name(gpr_operand(c).unwrap_or(0)), wreg_name(br), k),
+            ("add", [c, x, d]) if *x == xa && c.starts_with('x') && d.starts_with('x')
+                && gpr_operand(c).is_some() && gpr_operand(d).is_some_and(|r| r != ar) =>
+                format!("    add {}, {}, {}, uxtw", c, d, wreg_name(br)),
+            ("lsr", [c, x, k]) if *x == xa && c.starts_with('x') => {
+                let (Some(cr), Some(shift)) = (gpr_operand(c), parse_imm(k)) else { continue };
+                if shift < 32 {
+                    format!("    lsr {}, {}, {}", wreg_name(cr), wreg_name(br), k)
+                } else if shift < 64 {
+                    format!("    mov {}, #0", c)
+                } else {
+                    continue;
+                }
+            }
             _ => continue,
         };
         let dest = gpr_operand(q[0]);
@@ -4370,6 +4502,7 @@ fn fold_zero_extension_into_user(lines: &mut [String], kinds: &mut [LineKind], n
         }
         lines[j] = new;
         kinds[j] = classify_line(&lines[j]);
+        lines[i].clear();
         kinds[i] = LineKind::Nop;
         changed = true;
     }
@@ -5012,11 +5145,13 @@ fn fold_extend_into_narrow_store(lines: &mut [String], kinds: &mut [LineKind], n
             _ => false,
         };
         let (v, addr) = first_and_rest(sops);
-        if !fits || gpr_operand(v) != Some(ar) || mentions_reg(addr, ar) || live[j] & (1 << ar) != 0 {
+        let wb_overlap = (addr.contains("]!") || addr.contains("],")) && mentions_reg(addr, br);
+        if !fits || gpr_operand(v) != Some(ar) || mentions_reg(addr, ar) || wb_overlap || live[j] & (1 << ar) != 0 {
             continue;
         }
         lines[j] = format!("    {} {},{}", st, wreg_name(br), addr);
         kinds[j] = classify_line(&lines[j]);
+        lines[i].clear();
         kinds[i] = LineKind::Nop;
         changed = true;
     }
@@ -9654,6 +9789,23 @@ mod tests {
                      "    mov w0, w7\n    add x13, x24, x0\n    str x13, [x5]\n"] {
             assert!(f(body).contains(", w7\n"), "{body}");
         }
+        // A 64-bit right shift by 32..63 of a zero-extended 32-bit value is 0,
+        // never an out-of-range 32-bit `lsr w, w, #32`.
+        let result = f("    mov w9, w8\n    lsr x0, x9, #32\n");
+        assert!(result.contains("mov x0, #0") && !result.contains("lsr w0"), "{result}");
+        // Do not emit unpredictable writeback `str x0, [x0], #8` or `strb w0, [x0], #1`.
+        let wb = f("    str x0, [x0]\n    add x0, x0, #8\n");
+        assert!(!wb.contains("[x0], #8"), "{wb}");
+        let wb_ext = f("    and x9, x0, #0xff\n    strb w9, [x0]\n    add x0, x0, #1\n");
+        assert!(!wb_ext.contains("strb w0, [x0], #1"), "{wb_ext}");
+        // Non-adjacent post-index and pre-index step folding.
+        let post = f("    ldrb w13, [x10]\n    strb w13, [x15]\n    sub w11, w11, #1\n    add x10, x10, #1\n    add x15, x15, #1\n    str x10, [x5]\n    str x15, [x6]\n    str w11, [x7]\n");
+        assert!(post.contains("ldrb w13, [x10], #1") && post.contains("strb w13, [x15], #1"), "{post}");
+        let pre = f("    add x15, x15, #8\n    ldrb w5, [x15]\n    str x15, [x6]\n    str w5, [x7]\n");
+        assert!(pre.contains("ldrb w5, [x15, #8]!") && !pre.contains("add x15"), "{pre}");
+        // Pre-index must not break adjacent load pairing (`ldp`).
+        let paired = f("    add x15, x15, #16\n    ldr x1, [x15]\n    ldr x2, [x15, #8]\n    str x1, [x5]\n    str x2, [x6]\n    str x15, [x7]\n");
+        assert!(paired.contains("ldp x1, x2, [x15, #0]"), "{paired}");
     }
 
     #[test]
