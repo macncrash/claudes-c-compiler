@@ -11,6 +11,7 @@ use crate::frontend::parser::ast::{
     InitializerItem,
 };
 use crate::ir::reexports::{GlobalInit, IrConst};
+use crate::common::fx_hash::FxHashMap;
 use crate::common::types::{IrType, StructLayout, CType};
 use super::lower::Lowerer;
 use super::global_init_helpers as h;
@@ -48,6 +49,19 @@ impl Lowerer {
         bytes: &mut [u8],
         base_offset: usize,
     ) -> usize {
+        let mut active_unions = FxHashMap::default();
+        self.fill_struct_global_bytes_inner(items, layout, bytes, base_offset, 0, &mut active_unions)
+    }
+
+    fn fill_struct_global_bytes_inner(
+        &self,
+        items: &[InitializerItem],
+        layout: &StructLayout,
+        bytes: &mut [u8],
+        base_offset: usize,
+        depth: usize,
+        active_unions: &mut FxHashMap<(usize, usize), usize>,
+    ) -> usize {
         let mut item_idx = 0usize;
         let mut current_field_idx = 0usize;
 
@@ -57,12 +71,35 @@ impl Lowerer {
             let designator_name = h::first_field_designator(item);
             let array_start_idx = self.extract_index_designator(item, designator_name.is_some());
             let resolution = layout.resolve_init_field(designator_name, current_field_idx, &*self.types.borrow_struct_layouts());
+
+            // C11 6.7.9p19: switching a union to a different member in the same
+            // initializer list re-initializes the whole union (zeroing bytes left
+            // by the previously initialized member before writing the new one).
+            if layout.is_union {
+                let target_arm = match &resolution {
+                    Some(crate::common::types::InitFieldResolution::Direct(idx)) => Some(*idx),
+                    Some(crate::common::types::InitFieldResolution::AnonymousMember { anon_field_idx, .. }) => Some(*anon_field_idx),
+                    None => None,
+                };
+                if let Some(arm) = target_arm {
+                    let prev = active_unions.insert((base_offset, depth), arm);
+                    if prev.is_some() && prev != Some(arm) {
+                        let end = (base_offset + layout.size).min(bytes.len());
+                        if base_offset < end {
+                            bytes[base_offset..end].fill(0);
+                        }
+                        let full_end = base_offset + layout.size;
+                        active_unions.retain(|&(off, d), _| !(d > depth && off >= base_offset && off < full_end));
+                    }
+                }
+            }
+
             let field_idx = match &resolution {
                 Some(crate::common::types::InitFieldResolution::Direct(idx)) => *idx,
                 Some(crate::common::types::InitFieldResolution::AnonymousMember { anon_field_idx, inner_name }) => {
                     let extra_desigs = if item.designators.len() > 1 { &item.designators[1..] } else { &[] };
                     if let Some(res) = h::resolve_anonymous_member(layout, *anon_field_idx, inner_name, &item.init, extra_desigs, &self.types.borrow_struct_layouts()) {
-                        self.fill_struct_global_bytes(&[res.sub_item], &res.sub_layout, bytes, base_offset + res.anon_offset);
+                        self.fill_struct_global_bytes_inner(&[res.sub_item], &res.sub_layout, bytes, base_offset + res.anon_offset, depth + 1, active_unions);
                     }
                     item_idx += 1;
                     current_field_idx = *anon_field_idx + 1;
@@ -80,7 +117,9 @@ impl Lowerer {
                 designator_name, &field_layout.name, &field_layout.ty);
             let has_nested = h::has_nested_field_designator(item);
             if !is_anon {
-                self.reset_reinitialized_target(item, &field_layout.ty, bytes, field_offset);
+                if let Some((roff, rend)) = self.reset_reinitialized_target(item, &field_layout.ty, bytes, field_offset) {
+                    active_unions.retain(|&(off, d), _| !(d > depth && off >= roff && off < rend));
+                }
             }
 
             match &field_layout.ty {
@@ -96,7 +135,7 @@ impl Lowerer {
                                 init: item.init.clone(),
                             }
                         };
-                        self.fill_struct_global_bytes(&[sub_item], &sub_layout, bytes, field_offset);
+                        self.fill_struct_global_bytes_inner(&[sub_item], &sub_layout, bytes, field_offset, depth + 1, active_unions);
                     }
                     item_idx += 1;
                 }
@@ -163,8 +202,8 @@ impl Lowerer {
                 // Struct or union field (non-nested designator)
                 CType::Struct(key) | CType::Union(key) => {
                     if let Some(sub_layout) = self.types.borrow_struct_layouts().get(&**key).cloned() {
-                        item_idx += self.fill_composite_field(
-                            &items[item_idx..], &sub_layout, bytes, field_offset,
+                        item_idx += self.fill_composite_field_inner(
+                            &items[item_idx..], &sub_layout, bytes, field_offset, depth + 1, active_unions,
                         );
                     } else {
                         item_idx += 1;
@@ -284,25 +323,24 @@ impl Lowerer {
 
             match desig {
                 Designator::Field(name) => {
-                    let sub_layout = self.get_struct_layout_for_ctype(&current_ty)?;
-                    let resolution = sub_layout.resolve_init_field(Some(name.as_str()), 0, &*self.types.borrow_struct_layouts())?;
-                    match resolution {
-                        crate::common::types::InitFieldResolution::Direct(fi) => {
-                            byte_offset += sub_layout.fields[fi].offset;
-                            current_ty = sub_layout.fields[fi].ty.clone();
-                            bit_offset = sub_layout.fields[fi].bit_offset;
-                            bit_width = sub_layout.fields[fi].bit_width;
-                        }
-                        crate::common::types::InitFieldResolution::AnonymousMember { anon_field_idx, inner_name } => {
-                            // Add anonymous member's offset, then resolve inner field
-                            let anon_field = &sub_layout.fields[anon_field_idx];
-                            byte_offset += anon_field.offset;
-                            let anon_layout = self.get_struct_layout_for_ctype(&anon_field.ty)?;
-                            let inner_fi = anon_layout.resolve_init_field_idx(Some(inner_name.as_str()), 0, &*self.types.borrow_struct_layouts())?;
-                            byte_offset += anon_layout.fields[inner_fi].offset;
-                            current_ty = anon_layout.fields[inner_fi].ty.clone();
-                            bit_offset = anon_layout.fields[inner_fi].bit_offset;
-                            bit_width = anon_layout.fields[inner_fi].bit_width;
+                    let mut target_name = name.clone();
+                    loop {
+                        let sub_layout = self.get_struct_layout_for_ctype(&current_ty)?;
+                        let resolution = sub_layout.resolve_init_field(Some(target_name.as_str()), 0, &*self.types.borrow_struct_layouts())?;
+                        match resolution {
+                            crate::common::types::InitFieldResolution::Direct(fi) => {
+                                byte_offset += sub_layout.fields[fi].offset;
+                                current_ty = sub_layout.fields[fi].ty.clone();
+                                bit_offset = sub_layout.fields[fi].bit_offset;
+                                bit_width = sub_layout.fields[fi].bit_width;
+                                break;
+                            }
+                            crate::common::types::InitFieldResolution::AnonymousMember { anon_field_idx, inner_name } => {
+                                let anon_field = &sub_layout.fields[anon_field_idx];
+                                byte_offset += anon_field.offset;
+                                current_ty = anon_field.ty.clone();
+                                target_name = inner_name;
+                            }
                         }
                     }
                 }
@@ -584,16 +622,28 @@ impl Lowerer {
         &self, items: &[InitializerItem], sub_layout: &StructLayout,
         bytes: &mut [u8], field_offset: usize,
     ) -> usize {
+        let mut active_unions = FxHashMap::default();
+        self.fill_composite_field_inner(items, sub_layout, bytes, field_offset, 0, &mut active_unions)
+    }
+
+    fn fill_composite_field_inner(
+        &self, items: &[InitializerItem], sub_layout: &StructLayout,
+        bytes: &mut [u8], field_offset: usize,
+        depth: usize, active_unions: &mut FxHashMap<(usize, usize), usize>,
+    ) -> usize {
+        let end = field_offset + sub_layout.size;
         match &items[0].init {
             Initializer::List(sub_items) => {
-                self.fill_struct_global_bytes(sub_items, sub_layout, bytes, field_offset);
+                active_unions.retain(|&(off, d), _| !(d >= depth && off >= field_offset && off < end));
+                self.fill_struct_global_bytes_inner(sub_items, sub_layout, bytes, field_offset, depth, active_unions);
                 1
             }
             Initializer::Expr(expr) => {
                 // Unwrap compound literal: (type){ init_list } -> use inner init_list
                 if let Expr::CompoundLiteral(_, ref cl_init, _, _) = expr {
                     if let Initializer::List(sub_items) = cl_init.as_ref() {
-                        self.fill_struct_global_bytes(sub_items, sub_layout, bytes, field_offset);
+                        active_unions.retain(|&(off, d), _| !(d >= depth && off >= field_offset && off < end));
+                        self.fill_struct_global_bytes_inner(sub_items, sub_layout, bytes, field_offset, depth, active_unions);
                         return 1;
                     }
                 }
@@ -607,10 +657,11 @@ impl Lowerer {
                 if !items[0].designators.is_empty() {
                     let mut owned = run.to_vec();
                     owned[0].designators.clear();
-                    let consumed = self.fill_struct_global_bytes(&owned, sub_layout, bytes, field_offset);
+                    active_unions.retain(|&(off, d), _| !(d >= depth && off >= field_offset && off < end));
+                    let consumed = self.fill_struct_global_bytes_inner(&owned, sub_layout, bytes, field_offset, depth, active_unions);
                     consumed.max(1)
                 } else {
-                    let consumed = self.fill_struct_global_bytes(run, sub_layout, bytes, field_offset);
+                    let consumed = self.fill_struct_global_bytes_inner(run, sub_layout, bytes, field_offset, depth, active_unions);
                     if consumed == 0 { 1 } else { consumed }
                 }
             }

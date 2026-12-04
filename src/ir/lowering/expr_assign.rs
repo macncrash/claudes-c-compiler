@@ -999,8 +999,12 @@ impl Lowerer {
 
         // RHS may be a scalar or a vector
         let rhs_is_vector = self.expr_ctype(rhs).is_vector();
-        let rhs_lowered = self.lower_expr(rhs);
-        let rhs_val = self.operand_to_value(rhs_lowered);
+        let rhs_val = if rhs_is_vector {
+            self.get_struct_base_addr(rhs)
+        } else {
+            let rhs_lowered = self.lower_expr(rhs);
+            self.operand_to_value(rhs_lowered)
+        };
 
         // For scalar RHS, cast to element type once (broadcast value)
         let rhs_scalar = if !rhs_is_vector {
@@ -1068,11 +1072,10 @@ impl Lowerer {
             Some((elem_ct, num_elems)) => (elem_ct.clone(), num_elems),
             None => return Operand::Const(IrConst::I64(0)),
         };
-        let src = self.lower_expr(inner);
+        let src_ptr = self.get_struct_base_addr(inner);
         if op == UnaryOp::Plus {
-            return src;
+            return Operand::Value(src_ptr);
         }
-        let src_ptr = self.operand_to_value(src);
         let elem_ir_ty = Self::vector_elem_ir_type(&elem_ct);
         let elem_size = elem_ct.size();
         let total_size = num_elems * elem_size;
@@ -1114,8 +1117,7 @@ impl Lowerer {
         };
         let (dst_elem, src_elem) = (dst_elem.clone(), src_elem.clone());
         let n = n.min(src_n);
-        let src_val = self.lower_expr(src);
-        let src_ptr = self.operand_to_value(src_val);
+        let src_ptr = self.get_struct_base_addr(src);
         let (src_ty, dst_ty) = (Self::vector_elem_ir_type(&src_elem), Self::vector_elem_ir_type(&dst_elem));
         let (src_size, dst_size) = (src_elem.size(), dst_elem.size());
         let total = dst_ct.size();
@@ -1169,10 +1171,18 @@ impl Lowerer {
         let result_alloca = self.emit_entry_alloca(IrType::Ptr, total_size, total_size, false);
 
         // Lower operands. Vectors produce pointers; scalars produce values.
-        let lhs_lowered = self.lower_expr(lhs);
-        let lhs_val = self.operand_to_value(lhs_lowered);
-        let rhs_lowered = self.lower_expr(rhs);
-        let rhs_val = self.operand_to_value(rhs_lowered);
+        let lhs_val = if lhs_is_vector {
+            self.get_struct_base_addr(lhs)
+        } else {
+            let lhs_lowered = self.lower_expr(lhs);
+            self.operand_to_value(lhs_lowered)
+        };
+        let rhs_val = if rhs_is_vector {
+            self.get_struct_base_addr(rhs)
+        } else {
+            let rhs_lowered = self.lower_expr(rhs);
+            self.operand_to_value(rhs_lowered)
+        };
 
         // For scalar operands, cast to the element type once (broadcast value).
         let lhs_scalar = if !lhs_is_vector {

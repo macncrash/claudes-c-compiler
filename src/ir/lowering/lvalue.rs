@@ -578,6 +578,9 @@ impl Lowerer {
                 self.lower_expr(base)
             }
             _ => {
+                if self.get_expr_ctype(base).is_some_and(|ct| ct.is_vector()) {
+                    return Operand::Value(self.get_struct_base_addr(base));
+                }
                 self.lower_expr(base)
             }
         }

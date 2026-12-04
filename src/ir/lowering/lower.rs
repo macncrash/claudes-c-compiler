@@ -50,6 +50,8 @@ use crate::frontend::sema::type_context::TypeContext;
 /// Most bytes of a local cleared with stores; memset does the rest.
 const MAX_ZEROED_BY_STORES: usize = 256;
 
+pub(super) type ExprCTypeCacheEntry = (Discriminant<Expr>, Span, Option<CType>);
+
 /// Lowers AST to IR (alloca-based, not yet SSA).
 pub struct Lowerer {
     /// Target architecture, used for ABI-specific lowering decisions
@@ -134,7 +136,7 @@ pub struct Lowerer {
     ///
     /// TODO: Once ExprId is backed by a counter-based scheme instead of pointer
     /// addresses, the ABA discriminant check can be removed entirely.
-    pub(super) expr_ctype_cache: RefCell<FxHashMap<ExprId, (Discriminant<Expr>, Option<CType>)>>,
+    pub(super) expr_ctype_cache: RefCell<FxHashMap<ExprId, ExprCTypeCacheEntry>>,
     /// Depth of static initializer lowering. Those paths clone initializer
     /// items into temporaries whose freed addresses the next clone reuses, so
     /// the address-keyed caches above are not consulted while it is nonzero:
@@ -142,9 +144,11 @@ pub struct Lowerer {
     pub(super) static_init_depth: u32,
     /// Binary operators of the statement being lowered that are not constant
     /// (see eval_const_expr), and the IR types of those asked (get_expr_type).
+    /// Keyed by `(ExprId, Span)` so cloned initializer expressions whose heap
+    /// addresses get reused within one statement never collide.
     /// Cleared at each statement and declaration (forget_statement_memos).
-    pub(super) not_const_binops: RefCell<FxHashSet<ExprId>>,
-    pub(super) binop_ir_types: RefCell<FxHashMap<ExprId, IrType>>,
+    pub(super) not_const_binops: RefCell<FxHashSet<(ExprId, Span)>>,
+    pub(super) binop_ir_types: RefCell<FxHashMap<(ExprId, Span), IrType>>,
     /// Diagnostic engine for emitting structured errors and warnings during lowering.
     /// Threaded from the driver through the compilation pipeline so that lowering-phase
     /// diagnostics get the same source location rendering and warning control as

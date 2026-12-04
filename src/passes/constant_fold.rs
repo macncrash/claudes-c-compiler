@@ -626,6 +626,14 @@ fn try_fold_float_cast_mapped(dest: Value, src: &Operand, from_ty: IrType, to_ty
                 } else {
                     IrConst::long_double_from_i64(val)
                 }
+            } else if to_ty == IrType::F32 {
+                // Convert directly to f32 without an f64 intermediate to avoid
+                // IEEE-754 double rounding (e.g. 0x8234508000000001ULL -> float).
+                if from_ty.is_unsigned() {
+                    IrConst::F32(val as u64 as f32)
+                } else {
+                    IrConst::F32(val as f32)
+                }
             } else if from_ty.is_unsigned() {
                 make_float_const(val as u64 as f64, to_ty)
             } else {

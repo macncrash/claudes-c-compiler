@@ -935,15 +935,16 @@ impl Lowerer {
             // Lowering a binary operator asks its type, which walks its left
             // side: at every level of a sum of n terms, n^2 steps. The answer
             // is kept until the next statement or declaration.
-            Expr::BinaryOp(op, lhs, rhs, _) => {
-                if self.func_state.is_none() {
+            Expr::BinaryOp(op, lhs, rhs, span) => {
+                if self.func_state.is_none() || self.static_init_depth > 0 || *span == crate::common::source::Span::dummy() {
                     return self.get_binop_type(op, lhs, rhs);
                 }
-                if let Some(&ty) = self.binop_ir_types.borrow().get(&expr.id()) {
+                let key = (expr.id(), *span);
+                if let Some(&ty) = self.binop_ir_types.borrow().get(&key) {
                     return ty;
                 }
                 let ty = self.get_binop_type(op, lhs, rhs);
-                self.binop_ir_types.borrow_mut().insert(expr.id(), ty);
+                self.binop_ir_types.borrow_mut().insert(key, ty);
                 ty
             }
             Expr::Assign(lhs, _, _) | Expr::CompoundAssign(_, lhs, _, _) => {
@@ -1253,8 +1254,10 @@ impl Lowerer {
         // typeof(*(type *)0) patterns (e.g., LIST_ELEM macro) reuse
         // Deref(Cast(...)) addresses.  Cast is also bypassed since
         // type_spec_to_ctype is cheap and always correct.
+        let span = expr.span();
         let bypass_cache = matches!(expr, Expr::Identifier(..) | Expr::Deref(..) | Expr::Cast(..))
-            || self.static_init_depth > 0;
+            || self.static_init_depth > 0
+            || span == crate::common::source::Span::dummy();
         if bypass_cache {
             let result = self.get_expr_ctype_lowerer(expr);
             if result.is_some() {
@@ -1270,16 +1273,15 @@ impl Lowerer {
         let disc = std::mem::discriminant(expr);
 
         // Check memoization cache first.
-        // Validate discriminant to detect address reuse (ABA): expressions inside
-        // TypeSpecifier trees (typeof, _Generic) can share addresses with different
-        // Expr variants in the main AST after the TypeSpecifier is dropped.
-        // TODO: Once ExprId uses counter-based IDs instead of pointer addresses,
-        // the discriminant check can be removed entirely.
-        if let Some((cached_disc, cached_val)) = self.expr_ctype_cache.borrow().get(&key) {
-            if *cached_disc == disc {
+        // Validate both discriminant and Span to detect address reuse (ABA):
+        // expressions inside cloned InitializerItems or TypeSpecifier trees
+        // (typeof, _Generic) can share heap addresses with earlier dropped
+        // expressions of the same variant.
+        if let Some((cached_disc, cached_span, cached_val)) = self.expr_ctype_cache.borrow().get(&key) {
+            if *cached_disc == disc && *cached_span == span {
                 return cached_val.clone();
             }
-            // Discriminant mismatch — address was reused by a different Expr variant.
+            // Discriminant or span mismatch — address was reused by a different Expr.
             // Fall through to recompute.
         }
 
@@ -1298,7 +1300,7 @@ impl Lowerer {
         // locals have been lowered).  Caching None would poison later
         // resolve_typeof calls that need the now-in-scope variable.
         if result.is_some() {
-            self.expr_ctype_cache.borrow_mut().insert(key, (disc, result.clone()));
+            self.expr_ctype_cache.borrow_mut().insert(key, (disc, span, result.clone()));
         }
         result
     }

@@ -26,9 +26,24 @@ use crate::ir::reexports::{
     Operand,
     Value,
 };
+use crate::common::fx_hash::FxHashMap;
 use crate::common::types::AliasClass;
 use crate::common::types::{AccessQuals, AddressSpace, IrType, CType, StructLayout, StructFieldLayout, InitFieldResolution};
 use super::lower::Lowerer;
+
+type ActiveUnions = FxHashMap<(usize, usize), usize>;
+
+#[derive(Default)]
+struct UnionInitCtx {
+    depth: usize,
+    active: ActiveUnions,
+}
+
+impl UnionInitCtx {
+    fn evict(&mut self, min_depth: usize, start: usize, end: usize) {
+        self.active.retain(|&(off, d), _| !(d >= min_depth && off >= start && off < end));
+    }
+}
 
 impl Lowerer {
     /// Recursively emit struct field initialization from an initializer list.
@@ -44,6 +59,19 @@ impl Lowerer {
         layout: &StructLayout,
         base_offset: usize,
     ) -> usize {
+        let mut ctx = UnionInitCtx::default();
+        self.emit_struct_init_inner(items, base_alloca, layout, base_offset, &mut ctx)
+    }
+
+    fn emit_struct_init_inner(
+        &mut self,
+        items: &[InitializerItem],
+        base_alloca: Value,
+        layout: &StructLayout,
+        base_offset: usize,
+        ctx: &mut UnionInitCtx,
+    ) -> usize {
+        let depth = ctx.depth;
         let mut item_idx = 0usize;
         let mut current_field_idx = 0usize;
 
@@ -59,6 +87,25 @@ impl Lowerer {
 
             // Resolve which field this init item targets
             let resolution = layout.resolve_init_field(desig_name, current_field_idx, &*self.types.borrow_struct_layouts());
+
+            // C11 6.7.9p19: switching a union to a different member in the same
+            // initializer list re-initializes the whole union (zeroing bytes left
+            // by the previously initialized member before writing the new one).
+            if layout.is_union {
+                let target_arm = match &resolution {
+                    Some(InitFieldResolution::Direct(idx)) => Some(*idx),
+                    Some(InitFieldResolution::AnonymousMember { anon_field_idx, .. }) => Some(*anon_field_idx),
+                    None => None,
+                };
+                if let Some(arm) = target_arm {
+                    let prev = ctx.active.insert((base_offset, depth), arm);
+                    if prev.is_some() && prev != Some(arm) {
+                        self.zero_init_region(base_alloca, base_offset, layout.size);
+                        ctx.evict(depth + 1, base_offset, base_offset + layout.size);
+                    }
+                }
+            }
+
             let field_idx = match &resolution {
                 Some(InitFieldResolution::Direct(idx)) => {
                     let f = &layout.fields[*idx];
@@ -75,7 +122,10 @@ impl Lowerer {
                                 // This handles `(T){ { .field = val } }` where the inner
                                 // braces wrap the anonymous union/struct member.
                                 if let Initializer::List(sub_items) = &item.init {
-                                    self.emit_struct_init(sub_items, base_alloca, &sub_layout, anon_offset);
+                                    ctx.evict(depth + 1, anon_offset, anon_offset + sub_layout.size);
+                                    ctx.depth = depth + 1;
+                                    self.emit_struct_init_inner(sub_items, base_alloca, &sub_layout, anon_offset, ctx);
+                                    ctx.depth = depth;
                                     item_idx += 1;
                                     current_field_idx = *idx + 1;
                                     continue;
@@ -85,9 +135,11 @@ impl Lowerer {
                                     .count();
                                 let remaining = &items[item_idx..];
                                 let consume_count = remaining.len().min(anon_field_count);
-                                let consumed = self.emit_struct_init(
-                                    &remaining[..consume_count], base_alloca, &sub_layout, anon_offset,
+                                ctx.depth = depth + 1;
+                                let consumed = self.emit_struct_init_inner(
+                                    &remaining[..consume_count], base_alloca, &sub_layout, anon_offset, ctx,
                                 );
+                                ctx.depth = depth;
                                 item_idx += consumed.max(1);
                                 current_field_idx = *idx + 1;
                                 continue;
@@ -117,7 +169,9 @@ impl Lowerer {
                         designators: synth_desigs,
                         init: item.init.clone(),
                     };
-                    self.emit_struct_init(&[sub_item], base_alloca, &sub_layout, anon_offset);
+                    ctx.depth = depth + 1;
+                    self.emit_struct_init_inner(&[sub_item], base_alloca, &sub_layout, anon_offset, ctx);
+                    ctx.depth = depth;
                     item_idx += 1;
                     current_field_idx = *anon_field_idx + 1;
                     continue;
@@ -135,16 +189,21 @@ impl Lowerer {
                 && matches!(item.designators.first(), Some(Designator::Field(_)));
             // Only a list with designators can come back to a member.
             if !is_anon_member_designator && items.iter().any(|it| !it.designators.is_empty()) {
-                self.reset_local_reinitialized_target(item, &field.ty, base_alloca, field_offset);
+                if let Some((roff, rsz)) = self.reset_local_reinitialized_target(item, &field.ty, base_alloca, field_offset) {
+                    ctx.evict(depth + 1, roff, roff + rsz);
+                }
             }
 
             // Dispatch to per-field-type handler
             match &field.ty {
                 CType::Struct(key) | CType::Union(key) if has_nested_designator || is_anon_member_designator => {
+                    ctx.depth = depth + 1;
                     self.emit_field_nested_designator(
                         item, base_alloca, key, field_offset,
                         is_anon_member_designator, has_nested_designator,
+                        ctx,
                     );
+                    ctx.depth = depth;
                     item_idx += 1;
                 }
                 CType::Array(elem_ty, Some(arr_size)) if has_nested_designator => {
@@ -154,10 +213,12 @@ impl Lowerer {
                     );
                 }
                 CType::Struct(key) | CType::Union(key) => {
+                    ctx.depth = depth + 1;
                     self.emit_field_substruct(
                         item, items, &mut item_idx, base_alloca,
-                        key, field_offset,
+                        key, field_offset, ctx,
                     );
+                    ctx.depth = depth;
                 }
                 CType::Array(elem_ty, Some(arr_size)) => {
                     self.emit_field_array(
@@ -195,10 +256,10 @@ impl Lowerer {
     /// initializes the whole aggregate it targets, so what an earlier
     /// initializer in the list stored there is zeroed first (see
     /// reset_reinitialized_target, the static-initializer counterpart).
-    pub(super) fn reset_local_reinitialized_target(&mut self, item: &InitializerItem, field_ty: &CType, base_alloca: Value, field_offset: usize) {
-        if let Some((offset, size)) = self.reinitialized_range(item, field_ty, field_offset) {
-            self.zero_init_region(base_alloca, offset, size);
-        }
+    pub(super) fn reset_local_reinitialized_target(&mut self, item: &InitializerItem, field_ty: &CType, base_alloca: Value, field_offset: usize) -> Option<(usize, usize)> {
+        let (offset, size) = self.reinitialized_range(item, field_ty, field_offset)?;
+        self.zero_init_region(base_alloca, offset, size);
+        Some((offset, size))
     }
 
     // ========================================================================
@@ -232,6 +293,7 @@ impl Lowerer {
 
     /// Handle a nested designator targeting a sub-struct field (e.g., `.a.j = 2`)
     /// or an anonymous struct/union member.
+    #[allow(clippy::too_many_arguments)]
     fn emit_field_nested_designator(
         &mut self,
         item: &InitializerItem,
@@ -240,6 +302,7 @@ impl Lowerer {
         field_offset: usize,
         is_anon_member_designator: bool,
         has_nested_designator: bool,
+        ctx: &mut UnionInitCtx,
     ) {
         let sub_layout = self.types.borrow_struct_layouts().get(key).cloned();
         if let Some(sub_layout) = sub_layout {
@@ -252,7 +315,7 @@ impl Lowerer {
                 designators: sub_designators,
                 init: item.init.clone(),
             };
-            self.emit_struct_init(&[sub_item], base_alloca, &sub_layout, field_offset);
+            self.emit_struct_init_inner(&[sub_item], base_alloca, &sub_layout, field_offset, ctx);
         }
     }
 
@@ -491,6 +554,7 @@ impl Lowerer {
     }
 
     /// Handle a struct/union field that is itself a struct/union (non-designated).
+    #[allow(clippy::too_many_arguments)]
     fn emit_field_substruct(
         &mut self,
         item: &InitializerItem,
@@ -499,15 +563,19 @@ impl Lowerer {
         base_alloca: Value,
         key: &str,
         field_offset: usize,
+        ctx: &mut UnionInitCtx,
     ) {
         let sub_layout = self.types.borrow_struct_layouts().get(key).cloned();
         if let Some(sub_layout) = sub_layout {
+            let end = field_offset + sub_layout.size;
+            let depth = ctx.depth;
             match &item.init {
                 Initializer::List(sub_items) => {
                     // Zero-init the sub-struct/union region before writing explicit values.
                     // C11 6.7.9p21: unspecified members are implicitly zero-initialized.
                     self.zero_init_region(base_alloca, field_offset, sub_layout.size);
-                    self.emit_struct_init(sub_items, base_alloca, &sub_layout, field_offset);
+                    ctx.evict(depth, field_offset, end);
+                    self.emit_struct_init_inner(sub_items, base_alloca, &sub_layout, field_offset, ctx);
                     *item_idx += 1;
                 }
                 Initializer::Expr(expr) => {
@@ -515,6 +583,7 @@ impl Lowerer {
                         // Struct/union copy in init list
                         let src_addr = self.get_struct_base_addr(expr);
                         self.emit_memcpy_at_offset(base_alloca, field_offset, src_addr, sub_layout.size);
+                        ctx.evict(depth, field_offset, end);
                         *item_idx += 1;
                     } else {
                         // Flat init: consume items for inner struct/union fields.
@@ -528,10 +597,11 @@ impl Lowerer {
                             let mut owned = run.to_vec();
                             owned[0].designators.clear();
                             self.zero_init_region(base_alloca, field_offset, sub_layout.size);
-                            let consumed = self.emit_struct_init(&owned, base_alloca, &sub_layout, field_offset);
+                            ctx.evict(depth, field_offset, end);
+                            let consumed = self.emit_struct_init_inner(&owned, base_alloca, &sub_layout, field_offset, ctx);
                             *item_idx += consumed.max(1);
                         } else {
-                            let consumed = self.emit_struct_init(run, base_alloca, &sub_layout, field_offset);
+                            let consumed = self.emit_struct_init_inner(run, base_alloca, &sub_layout, field_offset, ctx);
                             if consumed == 0 { *item_idx += 1; } else { *item_idx += consumed; }
                         }
                     }

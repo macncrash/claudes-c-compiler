@@ -117,15 +117,18 @@ impl Lowerer {
         // function no declaration comes between the questions, so the answer
         // for a node that is not constant is kept until the next statement or
         // declaration (forget_statement_memos).
-        if matches!(expr, Expr::BinaryOp(..)) && self.func_state.is_some() && self.static_init_depth == 0 {
-            if self.not_const_binops.borrow().contains(&expr.id()) {
-                return None;
+        if let Expr::BinaryOp(_, _, _, span) = expr {
+            if self.func_state.is_some() && self.static_init_depth == 0 && *span != crate::common::source::Span::dummy() {
+                let key = (expr.id(), *span);
+                if self.not_const_binops.borrow().contains(&key) {
+                    return None;
+                }
+                let value = self.eval_const_expr_unmemoized(expr);
+                if value.is_none() {
+                    self.not_const_binops.borrow_mut().insert(key);
+                }
+                return value;
             }
-            let value = self.eval_const_expr_unmemoized(expr);
-            if value.is_none() {
-                self.not_const_binops.borrow_mut().insert(expr.id());
-            }
-            return value;
         }
         self.eval_const_expr_unmemoized(expr)
     }
