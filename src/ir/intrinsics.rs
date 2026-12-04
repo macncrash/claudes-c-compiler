@@ -198,6 +198,10 @@ pub enum IntrinsicOp {
     /// set, broadcast to every lane. dest_ptr = result pointer; comparisons
     /// store -1/0 lane masks of the element size.
     VecOp { op: VecOpKind, elem: VecElem, bytes: u8, splat: u8 },
+    /// Deinterleaving 2-vector load (AArch64 NEON `ld2`): loads `2 * bytes`
+    /// contiguous bytes from `args[1]` (a pointer) into two `bytes`-byte
+    /// vector destinations: even lanes into `dest_ptr`, odd lanes into `args[0]`.
+    VecLoad2 { elem: VecElem, bytes: u8 },
 }
 
 /// The operation of an [`IntrinsicOp::VecOp`].

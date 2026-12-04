@@ -39,7 +39,7 @@ use crate::common::types::{AddressSpace, AliasClass, IrType};
 use crate::ir::analysis;
 use crate::ir::reexports::{
     BasicBlock, BlockId, Instruction, IntrinsicOp, IrBinOp, IrCmpOp, IrConst, IrFunction, IrModule, IrUnaryOp,
-    Operand, Terminator, Value, VecElem, VecOpKind, VecPermute,
+    Operand, Terminator, Value, VecElem, VecOpKind,
 };
 use super::loop_analysis;
 
@@ -520,7 +520,7 @@ fn value_type(func: &IrFunction, v: u32) -> Option<IrType> {
     None
 }
 
-fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
+fn rewrite(func: &mut IrFunction, mut plan: Plan, next_label: &mut u32) {
     let mut next_id = func.next_value_id;
     let mut fresh = || { let v = Value(next_id); next_id += 1; v };
     let vh = BlockId(*next_label);
@@ -532,18 +532,212 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
     let k64 = |n: i64| Operand::Const(IrConst::I64(n));
     let body = func.blocks[plan.body].instructions.clone();
 
+    // Outside constant GEPs (`p = base + off`), used to recognize stepped
+    // pointer phis (`&o->amp[w]`) that belong to the same base+counter group
+    // as indexed loads (`o->k[w]`, `o->q[w]`, `o->dx[w]`, `o->dz[w]`).
+    let outside_geps: FxHashMap<u32, (u32, i64)> = func.blocks.iter().enumerate()
+        .filter(|(i, _)| *i != plan.header && *i != plan.body)
+        .flat_map(|(_, blk)| &blk.instructions)
+        .filter_map(|i| match i {
+            Instruction::GetElementPtr { dest, base, offset: Operand::Const(c), .. } => Some((dest.0, (base.0, c.to_i64_exact()?))),
+            _ => None,
+        })
+        .collect();
+    let counter_c0 = match plan.counter_init {
+        Operand::Const(c) if plan.counter_ty == IrType::I64 => c.to_i64_exact(),
+        _ => None,
+    };
+    let mut unified_stepped: FxHashMap<usize, (Vec<(u32, i64)>, i64)> = FxHashMap::default();
+    if let Some(c0) = counter_c0 {
+        for (si, s) in plan.stepped.iter().enumerate() {
+            if s.ty != IrType::Ptr || s.step % plan.counter_step != 0 {
+                continue;
+            }
+            let scale = s.step / plan.counter_step;
+            let Operand::Value(init_v) = s.init else { continue };
+            let flat = flatten(Lin::atom(init_v.0), &outside_geps);
+            let [(base_ptr, 1)] = flat.terms[..] else { continue };
+            if value_type(func, base_ptr) != Some(IrType::Ptr) || base_ptr == s.phi.0 {
+                continue;
+            }
+            let Some(unif_k) = scale.checked_mul(c0).and_then(|m| flat.k.checked_sub(m)) else { continue };
+            let mut unif_terms = vec![(base_ptr, 1), (plan.counter.0, scale)];
+            unif_terms.sort_unstable();
+            // Only unify if every load referencing s.phi is a plain stride-4
+            // load through s.phi, and another stride-4 load already shares
+            // `unif_terms`.
+            let uses_s: Vec<usize> = plan.loads.iter().enumerate()
+                .filter(|(_, l)| l.lin.terms.iter().any(|&(v, _)| v == s.phi.0))
+                .map(|(i, _)| i)
+                .collect();
+            let all_plain = !uses_s.is_empty() && uses_s.iter().all(|&i| {
+                plan.loads[i].stride == 4 && plan.loads[i].lin.terms == [(s.phi.0, 1)]
+            });
+            let has_peer = plan.loads.iter().any(|l| l.stride == 4 && l.lin.terms == unif_terms);
+            if all_plain && has_peer {
+                for &li in &uses_s {
+                    if let Some(new_k) = plan.loads[li].lin.k.checked_add(unif_k) {
+                        plan.loads[li].lin = Lin { terms: unif_terms.clone(), k: new_k };
+                    }
+                }
+                unified_stepped.insert(si, (unif_terms, unif_k));
+            }
+        }
+    }
+
+    // Group stride-4 loads sharing the same variable terms (`o + 4*w + k`).
+    // When `terms` is `inv_ptr + scale * counter` and `min_k != 0` gives
+    // 16-byte-aligned relative offsets (`0, 512, 768, 1024, 1280`), maintain
+    // one stepped base pointer phi in `vh`/`vb` instead of recomputing
+    // `(inv_ptr + min_k) + scale * counter` on every iteration.
+    let mut group_offsets: FxHashMap<Vec<(u32, i64)>, Vec<i64>> = FxHashMap::default();
+    for l in &plan.loads {
+        if l.stride == 4 {
+            group_offsets.entry(l.lin.terms.clone()).or_default().push(l.lin.k);
+        }
+    }
+    let stepped_set: FxHashSet<u32> = plan.stepped.iter().map(|s| s.phi.0).collect();
+    let mut pre_insts: Vec<Instruction> = Vec::new();
+    type LinTerms = Vec<(u32, i64)>;
+    // terms -> (vbase_phi, vbase_next, min_k, step_bytes)
+    let mut stepped_bases: FxHashMap<LinTerms, (Value, Value, i64, i64)> = FxHashMap::default();
+    let mut rebased: FxHashMap<LinTerms, (Value, i64)> = FxHashMap::default();
+    let mut stepped_base_order: Vec<LinTerms> = Vec::new();
+    let mut group_keys: Vec<LinTerms> = group_offsets.keys().cloned().collect();
+    group_keys.sort();
+    for terms in group_keys {
+        let ks = &group_offsets[&terms];
+        if ks.len() < 2 {
+            continue;
+        }
+        let min_k = *ks.iter().min().unwrap();
+        if min_k == 0 || min_k.rem_euclid(16) == 0 {
+            continue;
+        }
+        let Some(ptr) = terms.iter().find(|(v, _)| value_type(func, *v) == Some(IrType::Ptr)).map(|t| t.0) else {
+            continue;
+        };
+        if ptr == plan.counter.0 || stepped_set.contains(&ptr) {
+            continue;
+        }
+        if !ks.iter().any(|&k| k != min_k && (k - min_k) >= 0 && (k - min_k) <= 65520 && (k - min_k) % 16 == 0) {
+            continue;
+        }
+        let simple_counter = counter_c0.and_then(|c0| {
+            let other: Vec<(u32, i64)> = terms.iter().copied().filter(|&(v, _)| v != ptr).collect();
+            match other[..] {
+                [(v, scale)] if v == plan.counter.0 => {
+                    let init_off = min_k.checked_add(scale.checked_mul(c0)?)?;
+                    let step_bytes = scale.checked_mul(LANES)?.checked_mul(plan.counter_step)?;
+                    Some((init_off, step_bytes))
+                }
+                _ => None,
+            }
+        });
+        if let Some((init_off, step_bytes)) = simple_counter {
+            let init_ptr = fresh();
+            pre_insts.push(Instruction::GetElementPtr { dest: init_ptr, base: Value(ptr), offset: k64(init_off), ty: IrType::I8 });
+            let (vp, vn) = (fresh(), fresh());
+            stepped_bases.insert(terms.clone(), (vp, vn, min_k, step_bytes));
+            stepped_base_order.push(terms.clone());
+            // Save init_ptr in rebased temporarily? We'll use a separate map for vh phi init.
+            rebased.insert(terms, (init_ptr, min_k));
+        } else {
+            let shifted = fresh();
+            pre_insts.push(Instruction::GetElementPtr { dest: shifted, base: Value(ptr), offset: k64(min_k), ty: IrType::I8 });
+            rebased.insert(terms, (shifted, min_k));
+        }
+    }
+    // Stride-8 deinterleaved pairs (`col[2*w], col[2*w+1]`) addressed as
+    // `inv_ptr + scale * counter + low` with 32-byte vector step also become
+    // stepped pointer phis, stepped right after `VecLoad2` so the backend
+    // folds the step into post-indexed `ld2 {vA.4s, vB.4s}, [xB], #32`.
+    type PairKey = (Vec<(u32, i64)>, i64);
+    let mut pair_keys_order: Vec<PairKey> = Vec::new();
+    let mut pair_keys_seen: FxHashSet<PairKey> = FxHashSet::default();
+    for l in &plan.loads {
+        if l.stride == 8 {
+            let low = l.lin.k - l.lin.k.rem_euclid(8);
+            let key = (l.lin.terms.clone(), low);
+            if pair_keys_seen.insert(key.clone()) {
+                pair_keys_order.push(key);
+            }
+        }
+    }
+    // key -> (init_val, vphi, vnext)
+    let mut stepped_pairs: FxHashMap<PairKey, (Value, Value, Value)> = FxHashMap::default();
+    let mut stepped_pair_order: Vec<PairKey> = Vec::new();
+    if let Some(c0) = counter_c0 {
+        for key in pair_keys_order {
+            let (ref terms, low) = key;
+            let Some(ptr) = terms.iter().find(|(v, _)| value_type(func, *v) == Some(IrType::Ptr)).map(|t| t.0) else {
+                continue;
+            };
+            if ptr == plan.counter.0 || stepped_set.contains(&ptr) {
+                continue;
+            }
+            let other: Vec<(u32, i64)> = terms.iter().copied().filter(|&(v, _)| v != ptr).collect();
+            let [(v, scale)] = other[..] else { continue };
+            if v != plan.counter.0 {
+                continue;
+            }
+            let step_bytes = scale.checked_mul(LANES).and_then(|x| x.checked_mul(plan.counter_step));
+            if step_bytes != Some(32) {
+                continue;
+            }
+            let Some(init_off) = scale.checked_mul(c0).and_then(|m| low.checked_add(m)) else { continue };
+            let init_ptr = if init_off == 0 {
+                Value(ptr)
+            } else {
+                let p = fresh();
+                pre_insts.push(Instruction::GetElementPtr { dest: p, base: Value(ptr), offset: k64(init_off), ty: IrType::I8 });
+                p
+            };
+            let (vp, vn) = (fresh(), fresh());
+            stepped_pairs.insert(key.clone(), (init_ptr, vp, vn));
+            stepped_pair_order.push(key);
+        }
+    }
+    if !pre_insts.is_empty() {
+        let pre_blk = &mut func.blocks[plan.pre];
+        let pre_span = pre_blk.source_spans.last().copied();
+        let n_pre = pre_insts.len();
+        pre_blk.instructions.extend(pre_insts);
+        if !pre_blk.source_spans.is_empty() {
+            if let Some(sp) = pre_span {
+                pre_blk.source_spans.extend(std::iter::repeat_n(sp, n_pre));
+            }
+        }
+    }
+    // Only drop a unified `Stepped` phi from `vh`/`vb` when its group became a
+    // `stepped_bases` phi (so we can reconstruct it on exit from `vbase`).
+    unified_stepped.retain(|_, (terms, _)| stepped_bases.contains_key(terms));
+
     // vh: the counter, sums and stepped values of the vector loop.
     let vi = fresh();
     let vi4 = fresh();
     let go = fresh();
     let vsum: Vec<(Value, Value)> = plan.sums.iter().map(|_| (fresh(), fresh())).collect(); // (phi, next)
-    let vstep: Vec<(Value, Value)> = plan.stepped.iter().map(|_| (fresh(), fresh())).collect();
+    let vstep: Vec<Option<(Value, Value)>> = plan.stepped.iter().enumerate()
+        .map(|(si, _)| (!unified_stepped.contains_key(&si)).then(|| (fresh(), fresh())))
+        .collect();
     let mut vh_insts = vec![Instruction::Phi { dest: vi, ty: plan.counter_ty, incoming: vec![(plan.counter_init, pre_label), (Operand::Value(vi4), vb)] }];
     for (s, &(p, n)) in plan.sums.iter().zip(&vsum) {
         vh_insts.push(Instruction::Phi { dest: p, ty: IrType::F32, incoming: vec![(s.init, pre_label), (Operand::Value(n), vb)] });
     }
-    for (s, &(p, n)) in plan.stepped.iter().zip(&vstep) {
-        vh_insts.push(Instruction::Phi { dest: p, ty: s.ty, incoming: vec![(s.init, pre_label), (Operand::Value(n), vb)] });
+    for (s, vp) in plan.stepped.iter().zip(&vstep) {
+        if let Some((p, n)) = *vp {
+            vh_insts.push(Instruction::Phi { dest: p, ty: s.ty, incoming: vec![(s.init, pre_label), (Operand::Value(n), vb)] });
+        }
+    }
+    for terms in &stepped_base_order {
+        let &(vp, vn, _, _) = &stepped_bases[terms];
+        let (init_ptr, _) = rebased[terms];
+        vh_insts.push(Instruction::Phi { dest: vp, ty: IrType::Ptr, incoming: vec![(Operand::Value(init_ptr), pre_label), (Operand::Value(vn), vb)] });
+    }
+    for key in &stepped_pair_order {
+        let &(init_ptr, vp, vn) = &stepped_pairs[key];
+        vh_insts.push(Instruction::Phi { dest: vp, ty: IrType::Ptr, incoming: vec![(Operand::Value(init_ptr), pre_label), (Operand::Value(vn), vb)] });
     }
     // Four more iterations, all below the bound: counter + 4 steps <= bound.
     let four = LANES * plan.counter_step;
@@ -559,21 +753,37 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
     // vector loop's), then the loads, lane ops and sums.
     let mut atom_now: FxHashMap<u32, Value> = FxHashMap::default();
     atom_now.insert(plan.counter.0, vi);
-    for (s, &(p, _)) in plan.stepped.iter().zip(&vstep) {
-        atom_now.insert(s.phi.0, p);
+    for (s, vp) in plan.stepped.iter().zip(&vstep) {
+        if let Some((p, _)) = *vp {
+            atom_now.insert(s.phi.0, p);
+        }
     }
     let mut vb_insts: Vec<Instruction> = Vec::new();
     let mut allocas: Vec<Instruction> = Vec::new();
+
     // Address of lin + extra, at lane 0. Each scaled term, and each sum of
     // terms (an address before its constant), is computed once.
     let mut term_cache: FxHashMap<(u32, i64), Operand> = FxHashMap::default();
     let mut base_cache: FxHashMap<Vec<(u32, i64)>, Value> = FxHashMap::default();
     let mut emit_addr = |insts: &mut Vec<Instruction>, lin: &Lin, extra: i64, fresh: &mut dyn FnMut() -> Value| -> Value {
+        if let Some(&(vbase, _, min_k, _)) = stepped_bases.get(&lin.terms) {
+            let k = lin.k + extra - min_k;
+            return if k == 0 {
+                vbase
+            } else {
+                let t = fresh();
+                insts.push(Instruction::GetElementPtr { dest: t, base: vbase, offset: k64(k), ty: IrType::I8 });
+                t
+            };
+        }
         let ptr = lin.terms.iter().find(|(v, _)| value_type(func, *v) == Some(IrType::Ptr)).map(|t| t.0).unwrap();
+        let rebase_off = rebased.get(&lin.terms).map_or(0, |&(_, off)| off);
         let mut at = match base_cache.get(&lin.terms) {
             Some(&a) => a,
             None => {
-                let base = atom_now.get(&ptr).copied().unwrap_or(Value(ptr));
+                let base = rebased.get(&lin.terms).map(|&(p, _)| p)
+                    .or_else(|| atom_now.get(&ptr).copied())
+                    .unwrap_or(Value(ptr));
                 let mut off: Option<Operand> = None;
                 for &(v, c) in lin.terms.iter().filter(|t| t.0 != ptr) {
                     let term = *term_cache.entry((v, c)).or_insert_with(|| {
@@ -608,7 +818,7 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
                 at
             }
         };
-        let k = lin.k + extra;
+        let k = lin.k + extra - rebase_off;
         if k != 0 {
             let t = fresh();
             insts.push(Instruction::GetElementPtr { dest: t, base: at, offset: k64(k), ty: IrType::I8 });
@@ -628,55 +838,111 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
         Scalar(Operand),
     }
     let mut vval: FxHashMap<u32, VVal> = FxHashMap::default();
-    let lookup = |vval: &FxHashMap<u32, VVal>, op: &Operand| -> VVal {
-        match op {
-            Operand::Value(v) => vval.get(&v.0).copied().unwrap_or(VVal::Scalar(*op)),
-            Operand::Const(_) => VVal::Scalar(*op),
+    let load_by_dest: FxHashMap<u32, usize> = plan.loads.iter().enumerate().map(|(idx, l)| (l.dest.0, idx)).collect();
+    // Loads are pure (the body has no stores or calls), so emit each load
+    // lazily right before its first use. That lets earlier values (e.g.
+    // deinterleaved cos/sin pairs) die before later arrays are loaded,
+    // cutting peak NEON register pressure and leaving more FP registers for
+    // scalar accumulators.
+    let mut pair_partners: FxHashMap<PairKey, Vec<usize>> = FxHashMap::default();
+    for (idx, l) in plan.loads.iter().enumerate() {
+        if l.stride == 8 {
+            let low = l.lin.k - l.lin.k.rem_euclid(8);
+            pair_partners.entry((l.lin.terms.clone(), low)).or_default().push(idx);
         }
-    };
-    // Loads: deinterleaved pairs share their two vector loads.
-    // (terms, offset of the pair) -> its two vectors.
-    type PairKey = (Vec<(u32, i64)>, i64);
-    let mut pairs: FxHashMap<PairKey, (Value, Value)> = FxHashMap::default();
+    }
     let mut fr = || fresh();
-    for l in &plan.loads {
+    let mut emitted_pairs: FxHashSet<PairKey> = FxHashSet::default();
+    let mut ensure_loaded = |op: &Operand, vb_insts: &mut Vec<Instruction>, allocas: &mut Vec<Instruction>,
+                             vval: &mut FxHashMap<u32, VVal>, fr: &mut dyn FnMut() -> Value| {
+        let Operand::Value(v) = op else { return };
+        if vval.contains_key(&v.0) {
+            return;
+        }
+        let Some(&idx) = load_by_dest.get(&v.0) else { return };
+        let l = &plan.loads[idx];
         match l.stride {
             0 => {
-                let a = emit_addr(&mut vb_insts, &l.lin, 0, &mut fr);
+                let a = emit_addr(vb_insts, &l.lin, 0, fr);
                 let d = fr();
                 vb_insts.push(Instruction::Load { dest: d, ptr: a, ty: IrType::F32, seg_override: AddressSpace::Default, volatile: false, alias: AliasClass::ANY });
                 vval.insert(l.dest.0, VVal::Scalar(Operand::Value(d)));
             }
             4 => {
-                let a = emit_addr(&mut vb_insts, &l.lin, 0, &mut fr);
-                let t = new_vec(&mut allocas, &mut fr);
+                let a = emit_addr(vb_insts, &l.lin, 0, fr);
+                let t = new_vec(allocas, fr);
                 vb_insts.push(Instruction::Memcpy { dest: t, src: a, size: 16 });
                 vval.insert(l.dest.0, VVal::Vec(t));
             }
             _ => {
                 let low = l.lin.k - l.lin.k.rem_euclid(8);
                 let key = (l.lin.terms.clone(), low);
-                let (lo, hi) = match pairs.get(&key) {
-                    Some(&p) => p,
+                let stepped_pair = stepped_pairs.get(&key).copied();
+                let a = match stepped_pair {
+                    Some((_, vp, _)) => vp,
                     None => {
                         let base = Lin { terms: l.lin.terms.clone(), k: low };
-                        let a = emit_addr(&mut vb_insts, &base, 0, &mut fr);
-                        let a16 = fr();
-                        vb_insts.push(Instruction::GetElementPtr { dest: a16, base: a, offset: k64(16), ty: IrType::I8 });
-                        let (lo, hi) = (new_vec(&mut allocas, &mut fr), new_vec(&mut allocas, &mut fr));
-                        vb_insts.push(Instruction::Memcpy { dest: lo, src: a, size: 16 });
-                        vb_insts.push(Instruction::Memcpy { dest: hi, src: a16, size: 16 });
-                        pairs.insert(key, (lo, hi));
-                        (lo, hi)
+                        emit_addr(vb_insts, &base, 0, fr)
                     }
                 };
-                let t = new_vec(&mut allocas, &mut fr);
-                let perm = if l.lin.k.rem_euclid(8) == 0 { VecPermute::Uzp1 } else { VecPermute::Uzp2 };
+                let (even, odd) = (new_vec(allocas, fr), new_vec(allocas, fr));
                 vb_insts.push(Instruction::Intrinsic {
-                    dest: None, op: IntrinsicOp::VecOp { op: VecOpKind::Permute(perm), elem: VecElem::U32, bytes: 16, splat: 0 },
-                    dest_ptr: Some(t), args: vec![Operand::Value(lo), Operand::Value(hi)],
+                    dest: None,
+                    op: IntrinsicOp::VecLoad2 { elem: VecElem::F32, bytes: 16 },
+                    dest_ptr: Some(even),
+                    args: vec![Operand::Value(odd), Operand::Value(a)],
                 });
-                vval.insert(l.dest.0, VVal::Vec(t));
+                if let Some((_, vp, vn)) = stepped_pair {
+                    // Emit the +32 step immediately after VecLoad2 so arm64
+                    // peephole folds it into post-indexed `ld2 ..., [xB], #32`.
+                    vb_insts.push(Instruction::GetElementPtr { dest: vn, base: vp, offset: k64(32), ty: IrType::I8 });
+                    emitted_pairs.insert(key.clone());
+                }
+                for &pidx in &pair_partners[&key] {
+                    let pl = &plan.loads[pidx];
+                    if vval.contains_key(&pl.dest.0) {
+                        continue;
+                    }
+                    let dst = if pl.lin.k.rem_euclid(8) == 0 { even } else { odd };
+                    vval.insert(pl.dest.0, VVal::Vec(dst));
+                }
+            }
+        }
+    };
+    let lookup = |vval: &FxHashMap<u32, VVal>, op: &Operand| -> VVal {
+        match op {
+            Operand::Value(v) => vval.get(&v.0).copied().unwrap_or(VVal::Scalar(*op)),
+            Operand::Const(_) => VVal::Scalar(*op),
+        }
+    };
+    // NEON has `fmls` (`acc - a*b`) but no `fnmsub` (`a*b - acc`). When a
+    // contracted `a*b - c*d` arrived as `Fma { neg_product: false, neg_addend: true }`
+    // over a single-use `c*d` multiply, flip it to `c*d` subtracted from `a*b`
+    // (`fmul` + `fmls`, dropping the `fneg`).
+    let mut body_uses: FxHashMap<u32, usize> = FxHashMap::default();
+    for inst in &body {
+        inst.for_each_used_value(|id| *body_uses.entry(id).or_default() += 1);
+    }
+    let mul_defs: FxHashMap<u32, (Operand, Operand)> = plan.lane_ops.iter().filter_map(|&k| match &body[k] {
+        Instruction::BinOp { dest, op: IrBinOp::Mul, lhs, rhs, ty: IrType::F32 } => Some((dest.0, (*lhs, *rhs))),
+        _ => None,
+    }).collect();
+    let mut flipped_fma: FxHashMap<u32, (Operand, Operand, Operand, Operand)> = FxHashMap::default();
+    let mut skipped_muls: FxHashSet<u32> = FxHashSet::default();
+    for &k in &plan.lane_ops {
+        if let Instruction::Intrinsic {
+            dest: Some(dest),
+            op: IntrinsicOp::Fma { f64: false, neg_product: false, neg_addend: true },
+            args,
+            ..
+        } = &body[k] {
+            if let [a, b, Operand::Value(p)] = args[..] {
+                if body_uses.get(&p.0) == Some(&1) {
+                    if let Some(&(c, d)) = mul_defs.get(&p.0) {
+                        flipped_fma.insert(dest.0, (a, b, c, d));
+                        skipped_muls.insert(p.0);
+                    }
+                }
             }
         }
     }
@@ -697,6 +963,40 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
     for &k in &plan.lane_ops {
         let inst = &body[k];
         let Some(dest) = inst.dest() else { continue };
+        if skipped_muls.contains(&dest.0) {
+            continue;
+        }
+        if let Some(&(a, b, c, d)) = flipped_fma.get(&dest.0) {
+            for op in [&a, &b, &c, &d] {
+                ensure_loaded(op, &mut vb_insts, &mut allocas, &mut vval, &mut fr);
+            }
+            let (va, vb_, vc, vd) = (lookup(&vval, &a), lookup(&vval, &b), lookup(&vval, &c), lookup(&vval, &d));
+            if matches!((va, vb_, vc, vd), (VVal::Scalar(_), VVal::Scalar(_), VVal::Scalar(_), VVal::Scalar(_))) {
+                let (VVal::Scalar(sa), VVal::Scalar(sb), VVal::Scalar(sc), VVal::Scalar(sd)) = (va, vb_, vc, vd) else { unreachable!() };
+                let ab = fr();
+                vb_insts.push(Instruction::BinOp { dest: ab, op: IrBinOp::Mul, lhs: sa, rhs: sb, ty: IrType::F32 });
+                let res = fr();
+                vb_insts.push(Instruction::Intrinsic {
+                    dest: Some(res),
+                    op: IntrinsicOp::Fma { f64: false, neg_product: true, neg_addend: false },
+                    dest_ptr: None,
+                    args: vec![sc, sd, Operand::Value(ab)],
+                });
+                vval.insert(dest.0, VVal::Scalar(Operand::Value(res)));
+            } else {
+                let ab = match (va, vb_) {
+                    (VVal::Scalar(sa), VVal::Scalar(sb)) => {
+                        let d_ab = fr();
+                        vb_insts.push(Instruction::BinOp { dest: d_ab, op: IrBinOp::Mul, lhs: sa, rhs: sb, ty: IrType::F32 });
+                        VVal::Scalar(Operand::Value(d_ab))
+                    }
+                    _ => VVal::Vec(vec_op(&mut vb_insts, &mut allocas, &mut fr, VecOpKind::Mul, &[va, vb_])),
+                };
+                let t = vec_op(&mut vb_insts, &mut allocas, &mut fr, VecOpKind::Fma { neg_product: true, neg_addend: false }, &[vc, vd, ab]);
+                vval.insert(dest.0, VVal::Vec(t));
+            }
+            continue;
+        }
         let (op, args): (Option<VecOpKind>, Vec<Operand>) = match inst {
             Instruction::BinOp { op, lhs, rhs, .. } => (Some(match op {
                 IrBinOp::Add => VecOpKind::Add,
@@ -710,6 +1010,9 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
             Instruction::Copy { src, .. } => (None, vec![*src]),
             _ => unreachable!(),
         };
+        for a in &args {
+            ensure_loaded(a, &mut vb_insts, &mut allocas, &mut vval, &mut fr);
+        }
         let vargs: Vec<VVal> = args.iter().map(|a| lookup(&vval, a)).collect();
         let Some(op) = op else {
             vval.insert(dest.0, vargs[0]);
@@ -761,7 +1064,13 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
         let mut row = Vec::new();
         for u in &s.updates {
             row.push(match u {
+                Update::Add(t) | Update::Sub(t) => {
+                    ensure_loaded(t, &mut vb_insts, &mut allocas, &mut vval, &mut fr);
+                    None
+                }
                 Update::FmaAdd(a, b) | Update::FmaSub(a, b) => {
+                    ensure_loaded(a, &mut vb_insts, &mut allocas, &mut vval, &mut fr);
+                    ensure_loaded(b, &mut vb_insts, &mut allocas, &mut vval, &mut fr);
                     let (va, vb_) = (lookup(&vval, a), lookup(&vval, b));
                     Some(match (va, vb_) {
                         (VVal::Scalar(x), VVal::Scalar(y)) => {
@@ -772,16 +1081,18 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
                         _ => VVal::Vec(vec_op(&mut vb_insts, &mut allocas, &mut fr, VecOpKind::Mul, &[va, vb_])),
                     })
                 }
-                _ => None,
             });
         }
         products.push(row);
     }
-    for ((s, &(p, n)), row) in plan.sums.iter().zip(&vsum).zip(&products) {
-        let mut acc = Operand::Value(p);
-        let steps = s.updates.len() as i64 * LANES;
-        let mut done = 0;
-        for j in 0..LANES {
+    // Interleave reductions across sums per lane (lane 0 of every sum, then
+    // lane 1, ...) so each sum keeps its exact sequential addition order while
+    // independent sums overlap across FP pipes.
+    let mut accs: Vec<Operand> = vsum.iter().map(|&(p, _)| Operand::Value(p)).collect();
+    let mut done_steps: Vec<i64> = vec![0; plan.sums.len()];
+    let total_steps: Vec<i64> = plan.sums.iter().map(|s| s.updates.len() as i64 * LANES).collect();
+    for j in 0..LANES {
+        for (idx, ((s, &(_, n)), row)) in plan.sums.iter().zip(&vsum).zip(&products).enumerate() {
             for (u, prod) in s.updates.iter().zip(row) {
                 let (sub, term) = match u {
                     Update::Add(t) => (false, lookup(&vval, t)),
@@ -790,36 +1101,74 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
                     Update::FmaSub(..) => (true, prod.unwrap()),
                 };
                 let x = lane(&mut vb_insts, &mut fr, term, j);
-                done += 1;
-                let d = if done == steps { n } else { fr() };
-                vb_insts.push(Instruction::BinOp { dest: d, op: if sub { IrBinOp::Sub } else { IrBinOp::Add }, lhs: acc, rhs: x, ty: IrType::F32 });
-                acc = Operand::Value(d);
+                done_steps[idx] += 1;
+                let d = if done_steps[idx] == total_steps[idx] { n } else { fr() };
+                vb_insts.push(Instruction::BinOp { dest: d, op: if sub { IrBinOp::Sub } else { IrBinOp::Add }, lhs: accs[idx], rhs: x, ty: IrType::F32 });
+                accs[idx] = Operand::Value(d);
             }
         }
     }
-    for (s, &(p, n)) in plan.stepped.iter().zip(&vstep) {
-        let step = s.step * LANES;
-        vb_insts.push(match s.ty {
-            IrType::Ptr => Instruction::GetElementPtr { dest: n, base: p, offset: k64(step), ty: IrType::I8 },
-            ty => Instruction::BinOp { dest: n, op: IrBinOp::Add, lhs: Operand::Value(p), rhs: k64(step), ty },
-        });
+    for (s, vp) in plan.stepped.iter().zip(&vstep) {
+        if let Some((p, n)) = *vp {
+            let step = s.step * LANES;
+            vb_insts.push(match s.ty {
+                IrType::Ptr => Instruction::GetElementPtr { dest: n, base: p, offset: k64(step), ty: IrType::I8 },
+                ty => Instruction::BinOp { dest: n, op: IrBinOp::Add, lhs: Operand::Value(p), rhs: k64(step), ty },
+            });
+        }
     }
-    func.next_value_id = next_id;
+    for terms in &stepped_base_order {
+        let &(vp, vn, _, step_bytes) = &stepped_bases[terms];
+        vb_insts.push(Instruction::GetElementPtr { dest: vn, base: vp, offset: k64(step_bytes), ty: IrType::I8 });
+    }
+    for key in &stepped_pair_order {
+        if !emitted_pairs.contains(key) {
+            let &(_, vp, vn) = &stepped_pairs[key];
+            vb_insts.push(Instruction::GetElementPtr { dest: vn, base: vp, offset: k64(32), ty: IrType::I8 });
+        }
+    }
 
-    // The scalar loop starts from the vector loop's state.
+    // The scalar loop starts from the vector loop's state. If any stepped phi
+    // was unified into a stepped base pointer, reconstruct it in a small exit
+    // block on the `vh -> h` edge so it never occupies a register in `vb`.
     let mut from_vh: FxHashMap<u32, Value> = FxHashMap::default();
     from_vh.insert(plan.counter.0, vi);
     for (s, &(p, _)) in plan.sums.iter().zip(&vsum) {
         from_vh.insert(s.phi.0, p);
     }
-    for (s, &(p, _)) in plan.stepped.iter().zip(&vstep) {
-        from_vh.insert(s.phi.0, p);
+    for (s, vp) in plan.stepped.iter().zip(&vstep) {
+        if let Some((p, _)) = *vp {
+            from_vh.insert(s.phi.0, p);
+        }
     }
+    let mut exit_insts: Vec<Instruction> = Vec::new();
+    for (si, s) in plan.stepped.iter().enumerate() {
+        if let Some((terms, unif_k)) = unified_stepped.get(&si) {
+            let &(vbase, _, min_k, _) = &stepped_bases[terms];
+            let delta = unif_k - min_k;
+            let val = if delta == 0 {
+                vbase
+            } else {
+                let d = fresh();
+                exit_insts.push(Instruction::GetElementPtr { dest: d, base: vbase, offset: k64(delta), ty: IrType::I8 });
+                d
+            };
+            from_vh.insert(s.phi.0, val);
+        }
+    }
+    let (vh_false, h_pred) = if exit_insts.is_empty() {
+        (h_label, vh)
+    } else {
+        let ve = BlockId(*next_label);
+        *next_label += 1;
+        (ve, ve)
+    };
+    func.next_value_id = next_id;
     for inst in &mut func.blocks[plan.header].instructions {
         if let Instruction::Phi { dest, incoming, .. } = inst {
             for (op, l) in incoming.iter_mut() {
                 if *l == pre_label {
-                    *l = vh;
+                    *l = h_pred;
                     *op = Operand::Value(from_vh[&dest.0]);
                 }
             }
@@ -850,12 +1199,19 @@ fn rewrite(func: &mut IrFunction, plan: Plan, next_label: &mut u32) {
     let (nh, nb) = (vh_insts.len(), vb_insts.len());
     func.blocks.push(BasicBlock {
         label: vh, instructions: vh_insts, source_spans: spans(nh),
-        terminator: Terminator::CondBranch { cond: Operand::Value(go), true_label: vb, false_label: h_label },
+        terminator: Terminator::CondBranch { cond: Operand::Value(go), true_label: vb, false_label: vh_false },
     });
     func.blocks.push(BasicBlock {
         label: vb, instructions: vb_insts, source_spans: spans(nb),
         terminator: Terminator::Branch(vh),
     });
+    if !exit_insts.is_empty() {
+        let ne = exit_insts.len();
+        func.blocks.push(BasicBlock {
+            label: vh_false, instructions: exit_insts, source_spans: spans(ne),
+            terminator: Terminator::Branch(h_label),
+        });
+    }
 }
 
 
@@ -952,5 +1308,60 @@ mod tests {
         let mut func = sum_loop(false, true);
         assert_eq!(vectorize_function(&mut func, &mut 4), 0);
         assert_eq!(func.blocks.len(), 4);
+    }
+
+    #[test]
+    fn stride8_pair_uses_vecload2_and_flips_fnmsub_to_fmls() {
+        // `for (w = 0; w < n; w++) { cc = p[2*w]; cs = p[2*w+1]; c = cc*rc - cs*rs; sum += c; }`
+        // with `c` contracted as `Fma { neg_product: false, neg_addend: true, args: [cc, rc, cs*rs] }`.
+        let mut func = IrFunction::new("pair".to_string(), IrType::F32, vec![], false);
+        let v = |n| Operand::Value(Value(n));
+        let k64 = |n| Operand::Const(IrConst::I64(n));
+        let block = |l, instructions: Vec<Instruction>, terminator| BasicBlock { label: BlockId(l), instructions, terminator, source_spans: Vec::new() };
+        // Value 0: p (Ptr), 1: n (I32), 2: rc (F32), 3: rs (F32), 4: sum0 (F32)
+        let body = vec![
+            Instruction::BinOp { dest: Value(20), op: IrBinOp::Shl, lhs: v(11), rhs: k64(3), ty: IrType::I64 },
+            Instruction::GetElementPtr { dest: Value(21), base: Value(0), offset: v(20), ty: IrType::I8 },
+            load(22, 21),
+            Instruction::GetElementPtr { dest: Value(23), base: Value(21), offset: k64(4), ty: IrType::I8 },
+            load(24, 23),
+            Instruction::BinOp { dest: Value(25), op: IrBinOp::Mul, lhs: v(24), rhs: v(3), ty: IrType::F32 },
+            Instruction::Intrinsic {
+                dest: Some(Value(26)),
+                op: IntrinsicOp::Fma { f64: false, neg_product: false, neg_addend: true },
+                dest_ptr: None,
+                args: vec![v(22), v(2), v(25)],
+            },
+            Instruction::BinOp { dest: Value(27), op: IrBinOp::Add, lhs: v(10), rhs: v(26), ty: IrType::F32 },
+            Instruction::BinOp { dest: Value(28), op: IrBinOp::Add, lhs: v(11), rhs: k64(1), ty: IrType::I64 },
+        ];
+        func.blocks = vec![
+            block(0, vec![
+                Instruction::ParamRef { dest: Value(0), param_idx: 0, ty: IrType::Ptr },
+                Instruction::ParamRef { dest: Value(1), param_idx: 1, ty: IrType::I32 },
+                Instruction::Cast { dest: Value(5), src: v(1), from_ty: IrType::I32, to_ty: IrType::I64 },
+            ], Terminator::Branch(BlockId(1))),
+            block(1, vec![
+                Instruction::Phi { dest: Value(10), ty: IrType::F32, incoming: vec![(v(4), BlockId(0)), (v(27), BlockId(2))] },
+                Instruction::Phi { dest: Value(11), ty: IrType::I64, incoming: vec![(k64(0), BlockId(0)), (v(28), BlockId(2))] },
+                Instruction::Cmp { dest: Value(12), op: IrCmpOp::Slt, lhs: v(11), rhs: v(5), ty: IrType::I64 },
+            ], Terminator::CondBranch { cond: v(12), true_label: BlockId(2), false_label: BlockId(3) }),
+            block(2, body, Terminator::Branch(BlockId(1))),
+            block(3, vec![], Terminator::Return(Some(v(10)))),
+        ];
+        func.next_value_id = 30;
+        assert_eq!(vectorize_function(&mut func, &mut 4), 1);
+        let vb = &func.blocks[5].instructions;
+        assert!(vb.iter().any(|i| matches!(i, Instruction::Intrinsic { op: IntrinsicOp::VecLoad2 { elem: VecElem::F32, bytes: 16 }, .. })), "{vb:?}");
+        // Stepped +32 GEP emitted right after VecLoad2 for post-indexed ld2.
+        let ld2_pos = vb.iter().position(|i| matches!(i, Instruction::Intrinsic { op: IntrinsicOp::VecLoad2 { .. }, .. })).unwrap();
+        assert!(matches!(vb.get(ld2_pos + 1), Some(Instruction::GetElementPtr { offset: Operand::Const(IrConst::I64(32)), .. })), "{vb:?}");
+        // Flipped to fmls (neg_product: true, neg_addend: false), no neg_addend Fma left.
+        assert!(vb.iter().any(|i| matches!(i, Instruction::Intrinsic {
+            op: IntrinsicOp::VecOp { op: VecOpKind::Fma { neg_product: true, neg_addend: false }, .. }, ..
+        })), "{vb:?}");
+        assert!(!vb.iter().any(|i| matches!(i, Instruction::Intrinsic {
+            op: IntrinsicOp::VecOp { op: VecOpKind::Fma { neg_addend: true, .. }, .. }, ..
+        })), "{vb:?}");
     }
 }

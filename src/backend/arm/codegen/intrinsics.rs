@@ -1165,6 +1165,19 @@ impl ArmCodegen {
                             None => kinds.push((lane_geps.get(&ptr.0).map_or(ptr.0, |l| l.0), 2)),
                         }
                     }
+                    Instruction::Intrinsic { op: IntrinsicOp::VecLoad2 { bytes, .. }, dest_ptr, args, .. } => {
+                        if let Some(even) = dest_ptr {
+                            let whole = alloca_sizes.get(&even.0) == Some(&(*bytes as usize));
+                            kinds.push((even.0, if whole { 0 } else { 2 }));
+                        }
+                        if let Some(Operand::Value(odd)) = args.first() {
+                            let whole = alloca_sizes.get(&odd.0) == Some(&(*bytes as usize));
+                            kinds.push((odd.0, if whole { 0 } else { 2 }));
+                        }
+                        if let Some(Operand::Value(ptr)) = args.get(1) {
+                            kinds.push((ptr.0, 2));
+                        }
+                    }
                     Instruction::Intrinsic { op: IntrinsicOp::VecOp { bytes, splat, .. }, dest_ptr, args, .. } => {
                         if let Some(d) = dest_ptr {
                             let whole = alloca_sizes.get(&d.0) == Some(&(*bytes as usize));
@@ -1235,15 +1248,40 @@ impl ArmCodegen {
             }
         }
         ranges.sort_unstable();
+        let range_end: FxHashMap<u32, (usize, usize, usize)> = ranges.iter().map(|&(bi, prod, last, id)| (id, (bi, prod, last))).collect();
         // Greedy assignment per block: a register is free again at the
         // instruction that last reads it (NEON ops read before they write).
         // v28-v31 first, then up from v16 (variables take theirs down from
         // v27, avoiding these): every register a temporary takes is lost to
         // scalar floats for the whole function, so few are reused.
+        let pool_vec: Vec<u8> = ARM_VEC_TEMP_REGS.iter().chain(&ARM_VEC_TEMP_EXTRA_REGS).copied().collect();
         let mut busy: Vec<(usize, usize, u8)> = Vec::new(); // (block, last read, reg)
-        for (bi, prod, last, id) in ranges {
+        for &(bi, prod, last, id) in &ranges {
+            if regs.contains_key(&id) {
+                continue;
+            }
             busy.retain(|&(b, end, _)| b == bi && end > prod);
             let free = |r: u8| busy.iter().all(|b| b.2 != r);
+            // A VecLoad2 (`ld2 {vR, vR+1}, [base]`) writes a consecutive pair
+            // of registers; allocate both together when both are eligible temps.
+            if let Instruction::Intrinsic {
+                op: IntrinsicOp::VecLoad2 { .. },
+                dest_ptr: Some(even),
+                args,
+                ..
+            } = &func.blocks[bi].instructions[prod] {
+                if let Some(Operand::Value(odd)) = args.first() {
+                    if let (Some(&(_, _, even_last)), Some(&(_, _, odd_last))) = (range_end.get(&even.0), range_end.get(&odd.0)) {
+                        if let Some(r) = pool_vec.iter().copied().find(|&r| free(r) && free(r + 1) && pool_vec.contains(&(r + 1))) {
+                            busy.push((bi, even_last, r));
+                            busy.push((bi, odd_last, r + 1));
+                            regs.insert(even.0, r);
+                            regs.insert(odd.0, r + 1);
+                            continue;
+                        }
+                    }
+                }
+            }
             // An Fma accumulates in its result register: best the addend's
             // (free here if this was its last read), and not a factor's,
             // which would cost two moves.
@@ -1257,10 +1295,9 @@ impl ArmCodegen {
                 }
                 _ => (None, [None, None]),
             };
-            let pool = || ARM_VEC_TEMP_REGS.iter().chain(&ARM_VEC_TEMP_EXTRA_REGS).copied();
             let pick = pref
-                .or_else(|| pool().find(|&r| free(r) && !factors.contains(&Some(r))))
-                .or_else(|| pool().find(|&r| free(r)));
+                .or_else(|| pool_vec.iter().copied().find(|&r| free(r) && !factors.contains(&Some(r))))
+                .or_else(|| pool_vec.iter().copied().find(|&r| free(r)));
             if let Some(reg) = pick {
                 busy.push((bi, last, reg));
                 regs.insert(id, reg);
@@ -1290,7 +1327,7 @@ impl ArmCodegen {
     pub(super) fn clobbers_vec_regs(inst: &Instruction) -> bool {
         let wide = |ty: &IrType| matches!(ty, IrType::F128 | IrType::I128 | IrType::U128);
         match inst {
-            Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. }),
+            Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. }),
             Instruction::Load { ty, .. } | Instruction::Store { ty, .. }
             | Instruction::BinOp { ty, .. } | Instruction::UnaryOp { ty, .. }
             | Instruction::Cmp { ty, .. } | Instruction::Select { ty, .. } => wide(ty),
@@ -1706,6 +1743,34 @@ impl ArmCodegen {
             IntrinsicOp::VecOp { op: vop, elem, bytes, splat } => {
                 if let Some(dptr) = dest_ptr {
                     self.emit_vec_op(*vop, *elem, *bytes, *splat, dptr, args);
+                }
+            }
+            IntrinsicOp::VecLoad2 { elem, bytes } => {
+                if let (Some(even), [Operand::Value(odd), Operand::Value(ptr)]) = (dest_ptr, args) {
+                    let arr = Self::vec_arrangement(*elem, *bytes);
+                    let bits = if *bytes == 16 { "16b" } else { "8b" };
+                    let width = if *bytes == 16 { "q" } else { "d" };
+                    let base = if let Some(b) = self.ptr_in_reg(ptr) {
+                        b.to_string()
+                    } else {
+                        self.operand_to_x0(&Operand::Value(*ptr));
+                        "x0".to_string()
+                    };
+                    match (self.vec_reg_of(even.0), self.vec_reg_of(odd.0)) {
+                        (Some(r1), Some(r2)) if r2 == r1 + 1 => {
+                            self.state.emit_fmt(format_args!("    ld2 {{v{r1}.{arr}, v{r2}.{arr}}}, [{base}]"));
+                        }
+                        (r_even, r_odd) => {
+                            self.state.emit_fmt(format_args!("    ld2 {{v0.{arr}, v1.{arr}}}, [{base}]"));
+                            for (dst, reg, src) in [(even, r_even, 0u8), (odd, r_odd, 1u8)] {
+                                match reg {
+                                    Some(r) => self.state.emit_fmt(format_args!("    orr v{r}.{bits}, v{src}.{bits}, v{src}.{bits}")),
+                                    None => self.vec_mem_access("str", &format!("{width}{src}"), dst),
+                                }
+                            }
+                        }
+                    }
+                    self.state.reg_cache.invalidate_acc();
                 }
             }
             IntrinsicOp::Lfence | IntrinsicOp::Mfence => {

@@ -1132,7 +1132,7 @@ pub fn allocate_fp_registers(
             let calls_helper = match inst {
                 // Whole-vector ops use only v0-v3 and the vector temp registers;
                 // a fused multiply-add only d0-d2 and its operands' registers.
-                Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::SqrtF32 | IntrinsicOp::SqrtF64
+                Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. } | IntrinsicOp::SqrtF32 | IntrinsicOp::SqrtF64
                     | IntrinsicOp::FabsF32 | IntrinsicOp::FabsF64 | IntrinsicOp::Fma { .. }),
                 Instruction::BinOp { ty, .. } | Instruction::UnaryOp { ty, .. }
                 | Instruction::Cmp { ty, .. } | Instruction::Load { ty, .. }

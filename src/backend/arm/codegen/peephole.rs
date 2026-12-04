@@ -1553,7 +1553,9 @@ fn fold_offset_into_vec_access(lines: &mut [String], kinds: &mut [LineKind], n: 
             continue;
         }
         let off = sign * k;
-        if !(-256..=255).contains(&off) {
+        let scaled_q = (0..=65520).contains(&off) && off % 16 == 0;
+        let unscaled = (-256..=255).contains(&off);
+        if !scaled_q && !unscaled {
             continue;
         }
         let addr = format!("[{}]", xreg_name(t));
@@ -1593,10 +1595,17 @@ fn fold_offset_into_vec_access(lines: &mut [String], kinds: &mut [LineKind], n: 
         for &j in &uses {
             let (mj, oj) = split_insn(&lines[j]).unwrap();
             let reg = first_and_rest(oj).0.trim_fast().to_string();
-            let unscaled = if mj == "ldr" { "ldur" } else { "stur" };
-            lines[j] = format!("    {} {}, [{}, #{}]", unscaled, reg, xreg_name(b), off);
+            let op = if scaled_q {
+                mj
+            } else if mj == "ldr" {
+                "ldur"
+            } else {
+                "stur"
+            };
+            lines[j] = format!("    {} {}, [{}, #{}]", op, reg, xreg_name(b), off);
             kinds[j] = classify_line(&lines[j]);
         }
+        lines[i].clear();
         kinds[i] = LineKind::Nop;
         changed = true;
     }
@@ -2166,7 +2175,7 @@ fn classify_access(line: &str, kind: LineKind) -> Access {
         {
             Access::Write { deletable: false }
         }
-        "str" | "strb" | "strh" | "stur" | "sturb" | "sturh" | "cmp" | "cmn" | "tst"
+        "str" | "strb" | "strh" | "stur" | "sturb" | "sturh" | "ld2" | "cmp" | "cmn" | "tst"
         | "fcmp" | "fcmpe" | "fadd" | "fsub" | "fmul" | "fdiv" | "fneg" | "fabs" | "fsqrt"
         | "fmadd" | "fmsub" | "fnmadd" | "fnmsub" | "fmin" | "fmax" | "fminnm" | "fmaxnm"
         | "fcsel" | "fcvt" | "scvtf" | "ucvtf"
@@ -2174,8 +2183,10 @@ fn classify_access(line: &str, kind: LineKind) -> Access {
         {
             Access::ReadOnly
         }
-        // A NEON lane insert or broadcast reads at most one GPR.
-        "dup" | "ins" if first.starts_with('v') && !has_symbol => Access::ReadOnly,
+        // A NEON lane insert, broadcast, or scalar lane extract (`dup s24, v31.s[1]`)
+        // reads at most one GPR and writes no GPR.
+        "dup" | "ins" if (first.starts_with('v')
+            || (fp_operand(first).is_some() && regs_in(rest) == 0)) && !has_symbol => Access::ReadOnly,
         // Other NEON arithmetic on vector registers (ushr v1.8b, v0.8b, #1)
         // touches no GPR and no memory.
         _ if first.starts_with('v') && first.contains('.') && !ops.contains('[') && !has_symbol
@@ -4286,6 +4297,24 @@ fn fuse_mul_into_madd(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
 /// writeback as unpredictable).
 fn fold_step_into_access(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bool {
     const MAX_SKIP: usize = 6;
+    fn parse_ld2_bare(line: &str) -> Option<(&str, &str, u8, i64)> {
+        let ("ld2", ops) = split_insn(line)? else { return None };
+        let (list, mem) = ops.rsplit_once(',')?;
+        let list = list.trim_fast();
+        if !list.starts_with('{') || !list.ends_with('}') {
+            return None;
+        }
+        let base = mem.trim_fast().strip_prefix('[').and_then(|m| m.strip_suffix(']'))?;
+        let b = base.strip_prefix('x').and(gpr_operand(base))?;
+        let req = if list.contains(".16b") || list.contains(".8h") || list.contains(".4s") || list.contains(".2d") {
+            32
+        } else if list.contains(".8b") || list.contains(".4h") || list.contains(".2s") {
+            16
+        } else {
+            return None;
+        };
+        Some((list, base, b, req))
+    }
     fn parse_bare_access(line: &str) -> Option<(&str, &str, &str, u8)> {
         let (mn @ ("ldr" | "ldrsw" | "ldrb" | "ldrh" | "ldrsb" | "ldrsh" | "str" | "strb" | "strh"), ops) =
             split_insn(line)? else { return None };
@@ -4371,7 +4400,38 @@ fn fold_step_into_access(lines: &mut [String], kinds: &mut [LineKind], n: usize)
         if kinds[i] == LineKind::Nop {
             continue;
         }
-        if let Some((_, _, _, b)) = parse_bare_access(&lines[i]) {
+        if let Some((_, _, b, req)) = parse_ld2_bare(&lines[i]) {
+            let mut j = i + 1;
+            let mut skipped = 0;
+            let mut found: Option<usize> = None;
+            while j < n {
+                if kinds[j] == LineKind::Nop {
+                    j += 1;
+                    continue;
+                }
+                if let Some((b2, step)) = parse_step(&lines[j]) {
+                    if b2 == b {
+                        if step == req {
+                            found = Some(j);
+                        }
+                        break;
+                    }
+                }
+                if skipped == MAX_SKIP || !can_skip(&lines[j], kinds[j], b) {
+                    break;
+                }
+                skipped += 1;
+                j += 1;
+            }
+            if let Some(j) = found {
+                let (list, base, _, req) = parse_ld2_bare(&lines[i]).unwrap();
+                lines[i] = format!("    ld2 {}, [{}], #{}", list, base, req);
+                kinds[i] = classify_line(&lines[i]);
+                lines[j].clear();
+                kinds[j] = LineKind::Nop;
+                changed = true;
+            }
+        } else if let Some((_, _, _, b)) = parse_bare_access(&lines[i]) {
             let mut j = i + 1;
             let mut skipped = 0;
             let mut found: Option<(usize, i64)> = None;
@@ -7475,6 +7535,7 @@ fn line_info(line: &str, kind: LineKind, label_index: &dyn Fn(&str) -> Option<us
                     return simple(regs_in(addr), (regs_in(dest) & !regs_in(addr)) | base);
                 }
                 "str" | "strb" | "strh" if writeback => return simple(regs_in(ops), base),
+                "ld2" if writeback => return simple(regs_in(addr), base),
                 _ => {}
             }
         }
@@ -9806,6 +9867,11 @@ mod tests {
         // Pre-index must not break adjacent load pairing (`ldp`).
         let paired = f("    add x15, x15, #16\n    ldr x1, [x15]\n    ldr x2, [x15, #8]\n    str x1, [x5]\n    str x2, [x6]\n    str x15, [x7]\n");
         assert!(paired.contains("ldp x1, x2, [x15, #0]"), "{paired}");
+        // Post-index `ld2` only for the exact transfer size (32 for .4s), never other steps.
+        let ld2_ok = f("    ld2 {v28.4s, v29.4s}, [x24]\n    add x24, x24, #32\n    str x24, [x5]\n    str q28, [x6]\n    str q29, [x7]\n");
+        assert!(ld2_ok.contains("ld2 {v28.4s, v29.4s}, [x24], #32") && !ld2_ok.contains("add x24"), "{ld2_ok}");
+        let ld2_bad = f("    ld2 {v28.4s, v29.4s}, [x24]\n    add x24, x24, #16\n    str x24, [x5]\n    str q28, [x6]\n    str q29, [x7]\n");
+        assert!(!ld2_bad.contains("], #16"), "{ld2_bad}");
     }
 
     #[test]
