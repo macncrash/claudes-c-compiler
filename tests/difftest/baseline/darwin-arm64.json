@@ -2,7 +2,7 @@
  "meta": {
   "platform": "darwin-arm64",
   "date": "2026-12-04",
-  "ccc_rev": "ed930ae5",
+  "ccc_rev": "d64b28c4",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -721,6 +721,9 @@
   "cases/always_inline_recursion": {
    "status": "pass"
   },
+  "cases/anon_union_init_and_binop_cache": {
+   "status": "pass"
+  },
   "cases/arg_register_copies": {
    "status": "pass"
   },
@@ -1306,6 +1309,9 @@
   "cases/small_struct_return_store_exact_size": {
    "status": "pass"
   },
+  "cases/small_vec_return_and_u64_to_f32": {
+   "status": "pass"
+  },
   "cases/sole_call_in_loop": {
    "status": "pass"
   },
@@ -1538,6 +1544,217 @@
    "status": "pass"
   },
   "cases/zext_logical_merge": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20000320-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20001122-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20010114-2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20010226-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20011123-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20030331-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/20041213-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/920518-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/920810-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/930529-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/980619-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/acc1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/acc2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/builtin-nan-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/cdivchkd": {
+   "status": "ref_fail",
+   "detail": "signal 6"
+  },
+  "gcc-torture-ieee/cdivchkf": {
+   "status": "ref_fail",
+   "detail": "signal 6"
+  },
+  "gcc-torture-ieee/cdivchkld": {
+   "status": "ref_fail",
+   "detail": "signal 6"
+  },
+  "gcc-torture-ieee/compare-fp-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/compare-fp-2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/compare-fp-3": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+  },
+  "gcc-torture-ieee/compare-fp-4": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/copysign1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/copysign2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-3": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-4": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-4e": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-4f": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-4l": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-5": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-6": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+  },
+  "gcc-torture-ieee/fp-cmp-7": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "gcc-torture-ieee/fp-cmp-8": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-8e": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-8f": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-8l": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/fp-cmp-9": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+  },
+  "gcc-torture-ieee/fp-cmp-cond-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/hugeval": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/inf-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/inf-2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/inf-3": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/inf-4": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/minuszero": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/mul-subnormal-single-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/mzero2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/mzero3": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/mzero4": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/mzero5": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/mzero6": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr108540-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr108540-2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr109008": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr109386": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr28634": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr29302-1": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr30704": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr36332": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr38016": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr50310": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr67218": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr72824": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr72824-2": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/pr84235": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/rbug": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/unsafe-fp-assoc": {
+   "status": "pass"
+  },
+  "gcc-torture-ieee/unsafe-fp-assoc-1": {
    "status": "pass"
   },
   "gcc-torture/20000112-1": {
@@ -5883,7 +6100,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16ce4f0cf 0x16ce4f0cf 0x16ce4f0cf 0x16ce4f0cf'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16fd3b0bf 0x16fd3b0bf 0x16fd3b0bf 0x16fd3b0bf'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
@@ -6147,6 +6364,692 @@
    "status": "pass"
   },
   "gcc-torture/zerolen-1": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-14-initialize-string": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-21-BitfieldHandling": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-21-UnionBitfields": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-21-UnionTest": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-22-LocalTypeTest": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-22-VarSizeArray": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-05-23-TransparentUnion": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-06-16-InvalidInitializer": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-06-16-VolatileError": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2003-10-12-GlobalVarInitializers": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2004-02-03-AggregateCopy": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2004-03-15-IndirectGoto": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2004-08-12-InlinerAndAllocas": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2005-05-06-LongLongSignedShift": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/2008-01-07-LongDouble": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/ConstructorDestructorAttributes": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/DuffsDevice": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/Regression/C/DuffsDevice.c:11:11: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/Regression/C/PR10189": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/Regression/C/PR10189.c:48:19: error: parameter 'vo' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/Regression/C/PR1386": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/PR491": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/PR640": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/badidx": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/bigstack": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/callargs": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/casts": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/compare": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/float16-smoke": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/globalrefs": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/matrixTranspose": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/pointer_arithmetic": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/sumarray": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/sumarray2d": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/sumarraymalloc": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/test_indvars": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/testtrace": {
+   "status": "pass"
+  },
+  "llvm-tests/Regression/C/uint64_to_float": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-04-17-PrintfChar": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-02-ArgumentTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-02-CastTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-02-CastTest1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-02-CastTest2": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-02-CastTest3": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-02-ManyArguments": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-03-NotTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-05-19-DivTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-08-02-CastTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-08-02-CastTest2": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-08-19-CodegenBug": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-10-09-ArrayResolution": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-10-12-StructureArgs": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-10-12-StructureArgsSimple": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-10-13-BadLoad": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2002-12-13-MishaTest": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/2002-12-13-MishaTest.c:3:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/UnitTests/2003-04-22-Switch": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-02-DependentPHI": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-07-VarArgs": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-12-MinIntProblem": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-14-AtExit": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-26-Shorts": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-31-CastToBool": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-05-31-LongShifts": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-07-06-IntOverflow": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-07-08-BitOpsTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-07-09-LoadShorts": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-07-09-SignedArgs": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-07-10-SignConversions": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-08-05-CastFPToUint": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-08-11-VaListArg": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-08-20-FoldBug": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-09-18-BitFieldTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-10-13-SwitchTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2003-10-29-ScalarReplBug": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2004-02-02-NegativeZero": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2004-06-20-StaticBitfieldInit": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2004-11-28-GlobalBoolLayout": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2005-05-11-Popcount-ffs-fls": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2005-05-12-Int64ToFP": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2005-05-13-SDivTwo": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2005-07-15-Bitfield-ABI": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2005-07-17-INT-To-FP": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2005-11-29-LongSwitch": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2006-01-23-UnionInit": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2006-01-29-SimpleIndirectCall": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2006-02-04-DivRem": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2006-12-01-float_varg": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2006-12-07-Compare64BitConstant": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2006-12-11-LoadConstants": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2007-01-04-KNR-Args": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/2007-01-04-KNR-Args.c:3:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/UnitTests/2007-03-02-VaCopy": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2007-04-10-BitfieldTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2007-04-25-weak": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "llvm-tests/UnitTests/2008-04-18-LoopBug": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/2008-04-18-LoopBug.c:9:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/UnitTests/2008-04-20-LoopBug2": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/2008-04-20-LoopBug2.c:11:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/UnitTests/2008-07-13-InlineSetjmp": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2009-04-16-BitfieldInitialization": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): ld: pointer not aligned in '_t10'+0x4 (<tmp>/ccc.o)"
+  },
+  "llvm-tests/UnitTests/2009-12-07-StructReturn": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2010-05-24-BitfieldTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-001": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-002": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-003": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-004": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-005": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-006": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-007": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-008": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-009": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/2020-01-06-coverage-010": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/AArch64/acle-fmv-features": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/AArch64/acle-fmv-features.c:331:16: error: unknown register name 'za' in asm"
+  },
+  "llvm-tests/UnitTests/AtomicOps": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/AtomicOps.c:3:19: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "llvm-tests/UnitTests/Float/classify": {
+   "status": "ref_fail",
+   "detail": "compile: In file included from tests/difftest/suites/llvm-tests/UnitTests/Float/classify.c:13:"
+  },
+  "llvm-tests/UnitTests/FloatPrecision": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.be": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.be.data32": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.be.data8": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.be.nodata": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.le": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.le.data32": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.le.data8": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.le.data8.carry": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc16.le.nodata": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc32.be": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc32.le": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc8.be": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc8.be.data16": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc8.le": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/HashRecognize/crc8.le.data16": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/SSAtest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/arith": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/array": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/big_bit_concat": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/big_bit_concat.c:32:21: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/big_part_set": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/big_part_set.c:24:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/bigint": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/bigint.c:28:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/bit_concat": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/bit_concat.c:31:21: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/bit_select": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/bit_select.c:36:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/bit_set": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/bit_set.c:30:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/bitbit": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/bitlogic": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/convert": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/extern-inline-redef": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/extern-inline-redef.c:25:3: error: redefinition of a 'extern inline' function '__strtol_l' is not supported in C99 mode"
+  },
+  "llvm-tests/UnitTests/Integer/field": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/folding": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/general-test": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/global": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/integer_all_onesp": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/integer_all_onesp.c:9:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/large-array": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/list": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/local-array": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/local-union": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/matrix": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/memory": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/multiple_assign": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/multiple_assign.c:13:7: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/negConst": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/negConst.c:8:14: error: use of unknown builtin '__builtin_bit_part_select' [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/offset": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/part_select": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/part_select.c:40:19: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/part_select2": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/part_select2.c:14:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/part_set": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/part_set.c:7:14: error: use of unknown builtin '__builtin_bit_part_set' [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/pointer": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/reduce_xor": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/reduce_xor.c:6:21: error: use of unknown builtin '__builtin_bit_xor_reduce' [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/reductions": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/reductions.c:6:21: error: use of unknown builtin '__builtin_bit_or_reduce' [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/sign": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/sign.c:27:7: error: call to undeclared function 'rand'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/sign2": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/sign2.c:26:7: error: call to undeclared function 'rand'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/static": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/struct1": {
+   "status": "compile_error",
+   "detail": "struct1.c:21:1: error: storage size of 'A' isn't known"
+  },
+  "llvm-tests/UnitTests/Integer/struct2": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/structInit": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/switch": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/test4": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/test4.c:15:8: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/test_part_set": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/test_part_set.c:7:3: error: call to undeclared function '__bitwidthof__'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/trunc": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/Integer/trunc.c:35:11: error: call to undeclared function 'atoi'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/Integer/union-init": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/union-struct": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Integer/union2": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SetjmpLongjmp/C/FarJump": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SetjmpLongjmp/C/Looping": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SetjmpLongjmp/C/MultipleSetjmp": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SetjmpLongjmp/C/SimpleCTest": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/llvm-tests/UnitTests/SetjmpLongjmp/C/SimpleCTest.c:5:3: error: call to undeclared library function 'printf' with type 'int (const char *, ...)'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]"
+  },
+  "llvm-tests/UnitTests/SetjmpLongjmp/C/WhileLoop": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SignlessTypes/cast-bug": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SignlessTypes/ccc": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SignlessTypes/div": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SignlessTypes/factor": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SignlessTypes/rem": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/SignlessTypes/shr": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/StructModifyTest": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/TestLoop": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Threads/2010-12-08-tls": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Threads/tls": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/AArch64/aarch64_neon_intrinsics": {
+   "status": "compile_error",
+   "detail": "aarch64_neon_intrinsics.c:72276:15: error: expected ';' after expression before 'arg1'"
+  },
+  "llvm-tests/UnitTests/Vector/NEON/simple": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+  },
+  "llvm-tests/UnitTests/Vector/build": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/build2": {
+   "status": "ref_fail",
+   "detail": "timeout"
+  },
+  "llvm-tests/UnitTests/Vector/constpool": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/divides": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/multiplies": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/simple": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/sumarray": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/Vector/sumarray-dbl": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/block-byref-test": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/blockstret": {
+   "status": "ref_fail",
+   "detail": "signal 6"
+  },
+  "llvm-tests/UnitTests/byval-alignment": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/conditional-gnu-ext": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/ms_struct-bitfield": {
+   "status": "crash",
+   "detail": "signal 6"
+  },
+  "llvm-tests/UnitTests/ms_struct-bitfield-1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/ms_struct-bitfield-init": {
+   "status": "crash",
+   "detail": "signal 6"
+  },
+  "llvm-tests/UnitTests/ms_struct-bitfield-init-1": {
+   "status": "compile_error",
+   "detail": "ms_struct-bitfield-init-1.c:22:33: error: size of array is negative"
+  },
+  "llvm-tests/UnitTests/ms_struct_pack_layout": {
+   "status": "crash",
+   "detail": "signal 6"
+  },
+  "llvm-tests/UnitTests/ms_struct_pack_layout-1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/printargs": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/testcase-CGExprConstant": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/testcase-Expr-1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/testcase-ExprConstant-1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/testcase-ExprConstant-2": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/testcase-InstCombine-1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/testcase-Value-1": {
+   "status": "pass"
+  },
+  "llvm-tests/UnitTests/vla": {
    "status": "pass"
   }
  }
