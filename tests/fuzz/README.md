@@ -62,6 +62,8 @@ objects; a ccc-only build cannot show a calling-convention mismatch.
 | `binfz` | mixed-type binary expressions: / % >> << comparisons and ?: over every pair of integer types to 128 bits, folded, run time, in calls and conditions; undefined cases guarded in the source |
 | `wrapfz` | loops whose counter wraps: unsigned of every width and signed char/short near their limits, != ends, mixed-type bounds, i-- past 0; simulated first, guarded only when unbounded |
 | `aifz` | local aggregate initializers from runtime values: designators reordered and repeated, braced re-init of a member, brace elision, strings in char arrays, unions by any member, GNU ranges, loops re-zeroing |
+| `anfz` | nested anonymous structs/unions (with bit-fields and arrays), union-arm switching, static/automatic designated initializers, `offsetof`/`sizeof`, and flexible array members; UBSan+ASan vetted |
+| `mixfz` | high-register-pressure mixed-state stress (mini-Csmith): multi-function 10-arg calls with 14+ live int/float/pointer locals across loops, branches, switches, and array/struct mutations; UBSan+ASan vetted |
 | `vecfz` | vector extensions, 8 to 64 bytes: / % shifts ~ compares, broadcasts, runtime element access, shufflevector, convertvector, reinterpreting casts, calls, struct members, unaligned loads |
 | `lkfz` | linkage across two files built in all four ccc/clang mixes: weak overrides, constructor/destructor priorities, pure/const around writes, C99 inline with extern inline, section/used statics |
 | `alfz` | over-aligned objects: locals and statics aligned to 4096, over-aligned structs by value, VLAs, alloca, stack and variadic arguments, recursion through realigned frames |

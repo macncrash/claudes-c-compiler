@@ -38,6 +38,8 @@ HDR = r'''#include <stdio.h>
 typedef unsigned long long UX;
 static UX H;
 static void hb(const void *p, unsigned n) { const unsigned char *c = p; while (n--) H = (H ^ *c++) * 1099511628211ULL; }
+static void hf(const void *p, unsigned n) { const float *f = p; for (unsigned i = 0; i < n; i++) { float v = f[i]; if (v != v) { unsigned q = 0x7fc00000U; hb(&q, 4); } else hb(&v, 4); } }
+static void hd(const void *p, unsigned n) { const double *d = p; for (unsigned i = 0; i < n; i++) { double v = d[i]; if (v != v) { UX q = 0x7ff8000000000000ULL; hb(&q, 8); } else hb(&v, 8); } }
 static volatile int VZ = 0;
 static unsigned char RAW[256];
 '''
@@ -146,7 +148,8 @@ def program():
                           and not (v.flt and not t.flt and not t.signed)]
                 if same_n:
                     t = random.choice(same_n)
-                    lines.append('{ %s c = __builtin_convertvector(x, %s); hb(&c, sizeof c); }' % (t.name, t.name))
+                    hcall = 'hf(&c, %d)' % t.n if t.lane == 'float' else ('hd(&c, %d)' % t.n if t.lane == 'double' else 'hb(&c, sizeof c)')
+                    lines.append('{ %s c = __builtin_convertvector(x, %s); %s; }' % (t.name, t.name, hcall))
                 else:
                     lines.append('z += y;')
             elif c == 12:
@@ -163,7 +166,9 @@ def program():
                 lines.append('{ memcpy(RAW + %d, &x, sizeof x); struct box_%s bx; memset(&bx, 0, sizeof bx); memcpy(&bx.v, RAW + %d, sizeof bx.v); bx.arr[1] = bx.v + y; z = bx.arr[1] - bx.v; }'
                              % (off, v.name, off))
             lines.append('x = z;')
-        lines.append('hb(&z, sizeof z); hb(&y, sizeof y); printf("t%d %%llu\\n", H); }' % k)
+        hcall_z = 'hf(&z, %d)' % v.n if v.lane == 'float' else ('hd(&z, %d)' % v.n if v.lane == 'double' else 'hb(&z, sizeof z)')
+        hcall_y = 'hf(&y, %d)' % v.n if v.lane == 'float' else ('hd(&y, %d)' % v.n if v.lane == 'double' else 'hb(&y, sizeof y)')
+        lines.append('%s; %s; printf("t%d %%llu\\n", H); }' % (hcall_z, hcall_y, k))
         body.append('    ' + ' '.join(l for l in lines if l))
     out.append('int main(void) {')
     out += body
