@@ -129,12 +129,39 @@ def discover(suite):
                 continue
             flags = ["-fwrapv"] if DG_WRAPV.search(text) else []
             tests.append(Test(suite, f[:-2], path, extra_flags=flags))
+    elif suite == "gcc-torture-ieee":
+        d = os.path.join(SUITES_DIR, "gcc-torture", "ieee")
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not f.endswith(".c"):
+                continue
+            path = os.path.join(d, f)
+            with open(path, errors="replace") as fh:
+                text = fh.read()
+            if DG_SKIP.search(text):
+                continue
+            flags = ["-fwrapv"] if DG_WRAPV.search(text) else []
+            tests.append(Test(suite, f[:-2], path, extra_flags=flags))
+    elif suite == "llvm-tests":
+        root = os.path.join(SUITES_DIR, "llvm-tests")
+        if os.path.isdir(root):
+            arch = host_arch()
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames.sort()
+                # Skip arch-specific subdirs that don't match the host.
+                if arch != "arm64":
+                    dirnames[:] = [dn for dn in dirnames if dn not in ("AArch64", "NEON")]
+                for f in sorted(filenames):
+                    if not f.endswith(".c"):
+                        continue
+                    path = os.path.join(dirpath, f)
+                    rel = os.path.relpath(path, root).replace(os.sep, "/")[:-2]
+                    tests.append(Test(suite, rel, path))
     else:
         raise SystemExit(f"unknown suite: {suite}")
     return tests
 
 
-SUITES = ["cases", "c-testsuite", "gcc-torture"]
+SUITES = ["cases", "c-testsuite", "gcc-torture", "gcc-torture-ieee", "llvm-tests"]
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +196,7 @@ def build(compiler, flags, test, out, workdir, ref_cc):
     if rc != 0:
         stage = "asm" if re.search(r"assembler failed|Assembly failed", err) else "compile"
         return False, stage, err
-    rc, _, err, to = run([compiler] + flags + ["-o", out, obj] + objs + ["-lm"], COMPILE_TIMEOUT)
+    rc, _, err, to = run([compiler] + flags + ["-o", out, obj] + objs + ["-lm", "-lpthread"], COMPILE_TIMEOUT)
     if rc != 0 or to:
         return False, "link", err
     return True, None, ""
@@ -266,9 +293,10 @@ def build_and_judge(test, args, ref, flags, binary, workdir):
 
 
 def strip_repo(text):
-    # Report paths relative to the repo, so baselines don't record the
-    # checkout location (and with it the user's home directory).
-    return text.replace(REPO + os.sep, "")
+    # Report paths relative to the repo and normalize temporary workdirs, so
+    # baselines stay deterministic and never leak local directory paths.
+    text = text.replace(REPO + os.sep, "")
+    return re.sub(r"/[^\s()]+/difftest-[^\s/()]+/", "<tmp>/", text)
 
 
 def first_line(text):

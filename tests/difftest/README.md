@@ -18,7 +18,7 @@ Useful options:
 
 | option | meaning |
 |---|---|
-| `--suite NAME` | `cases`, `c-testsuite`, or `gcc-torture` (repeatable) |
+| `--suite NAME` | `cases`, `c-testsuite`, `gcc-torture`, `gcc-torture-ieee`, or `llvm-tests` (repeatable) |
 | `-k SUBSTR` | only tests whose id contains `SUBSTR` |
 | `-v` | list every failure with a one-line reason |
 | `--save-baseline` | write `baseline/<platform>.json` and `.md` |
@@ -36,6 +36,10 @@ Useful options:
 - **c-testsuite**: <https://github.com/c-testsuite/c-testsuite> single-exec tests.
 - **gcc-torture**: GCC's `gcc.c-torture/execute` (GCC 14.2.0). Tests whose
   `dg-` directives need options we don't model are skipped.
+- **gcc-torture-ieee**: GCC's `gcc.c-torture/execute/ieee` IEEE-754 floating-point
+  torture tests (GCC 14.2.0).
+- **llvm-tests**: Portable + host-arch C tests from LLVM's `llvm-test-suite`
+  (`SingleSource/UnitTests` and `SingleSource/Regression/C`).
 
 The external suites are downloaded into `suites/` (gitignored) at pinned
 revisions, so baselines stay comparable. Reference results are cached in
