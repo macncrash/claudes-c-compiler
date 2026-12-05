@@ -681,7 +681,7 @@ impl<'a> ExprTypeChecker<'a> {
                 let has_negative = values.iter().any(|v| *v < 0);
                 if has_negative { CType::LongLong } else { CType::ULongLong }
             }
-            TypeSpecifier::Struct(tag, fields, is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Struct(tag, fields, is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
                 if let Some(tag) = tag {
                     CType::Struct(format!("struct.{}", tag).into())
                 } else if let Some(fs) = fields {
@@ -689,18 +689,18 @@ impl<'a> ExprTypeChecker<'a> {
                     // struct layout so member access resolution works correctly
                     // (e.g., kernel get_unaligned() macro pattern with packed structs
                     // inside statement expressions).
-                    self.resolve_anon_struct_or_union(fs, false, *is_packed, *pragma_pack, *struct_aligned)
+                    self.resolve_anon_struct_or_union(fs, false, *is_packed, *pragma_pack, *struct_aligned, *is_ms_struct)
                 } else {
                     // Anonymous forward declaration (no tag, no fields)
                     CType::Int
                 }
             }
-            TypeSpecifier::Union(tag, fields, is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Union(tag, fields, is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
                 if let Some(tag) = tag {
                     CType::Union(format!("union.{}", tag).into())
                 } else if let Some(fs) = fields {
                     // Same as struct: register anonymous union layout for member access
-                    self.resolve_anon_struct_or_union(fs, true, *is_packed, *pragma_pack, *struct_aligned)
+                    self.resolve_anon_struct_or_union(fs, true, *is_packed, *pragma_pack, *struct_aligned, *is_ms_struct)
                 } else {
                     // Anonymous forward declaration (no tag, no fields)
                     CType::Int
@@ -745,6 +745,7 @@ impl<'a> ExprTypeChecker<'a> {
     /// Resolve an anonymous struct or union with inline field declarations.
     /// Generates a unique key, computes the layout, registers it in TypeContext,
     /// and returns the CType (Struct or Union).
+    #[allow(clippy::too_many_arguments)]
     fn resolve_anon_struct_or_union(
         &self,
         fields: &[StructFieldDecl],
@@ -752,6 +753,7 @@ impl<'a> ExprTypeChecker<'a> {
         is_packed: bool,
         pragma_pack: Option<usize>,
         struct_aligned: Option<usize>,
+        is_ms_struct: bool,
     ) -> CType {
         use crate::common::types::{StructField, StructLayout};
 
@@ -780,7 +782,7 @@ impl<'a> ExprTypeChecker<'a> {
         let mut layout = if is_union {
             StructLayout::for_union_with_packing(&struct_fields, max_field_align, &*self.types.borrow_struct_layouts())
         } else {
-            StructLayout::for_struct(&struct_fields, is_packed, pragma_pack, &*self.types.borrow_struct_layouts())
+            StructLayout::for_struct_with_options(&struct_fields, is_packed, pragma_pack, is_ms_struct, &*self.types.borrow_struct_layouts())
         };
 
         // Apply struct-level __attribute__((aligned(N)))

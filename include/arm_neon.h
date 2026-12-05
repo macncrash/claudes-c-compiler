@@ -5980,6 +5980,145 @@ vuzpq_u32(uint32x4_t __a, uint32x4_t __b)
     return __ret;
 }
 
+static __inline__ int32x4x2_t __attribute__((__always_inline__))
+vuzpq_s32(int32x4_t __a, int32x4_t __b)
+{
+    int32x4x2_t __ret;
+    __ret.val[0][0] = __a[0]; __ret.val[0][1] = __a[2];
+    __ret.val[0][2] = __b[0]; __ret.val[0][3] = __b[2];
+    __ret.val[1][0] = __a[1]; __ret.val[1][1] = __a[3];
+    __ret.val[1][2] = __b[1]; __ret.val[1][3] = __b[3];
+    return __ret;
+}
+
+static __inline__ int16x8x2_t __attribute__((__always_inline__))
+vuzpq_s16(int16x8_t __a, int16x8_t __b)
+{
+    int16x8x2_t __ret;
+    for (int __i = 0; __i < 4; __i++) {
+        __ret.val[0][__i]     = __a[2 * __i];
+        __ret.val[0][__i + 4] = __b[2 * __i];
+        __ret.val[1][__i]     = __a[2 * __i + 1];
+        __ret.val[1][__i + 4] = __b[2 * __i + 1];
+    }
+    return __ret;
+}
+
+static __inline__ uint16x8x2_t __attribute__((__always_inline__))
+vuzpq_u16(uint16x8_t __a, uint16x8_t __b)
+{
+    uint16x8x2_t __ret;
+    for (int __i = 0; __i < 4; __i++) {
+        __ret.val[0][__i]     = __a[2 * __i];
+        __ret.val[0][__i + 4] = __b[2 * __i];
+        __ret.val[1][__i]     = __a[2 * __i + 1];
+        __ret.val[1][__i + 4] = __b[2 * __i + 1];
+    }
+    return __ret;
+}
+
+static __inline__ int8x16x2_t __attribute__((__always_inline__))
+vuzpq_s8(int8x16_t __a, int8x16_t __b)
+{
+    int8x16x2_t __ret;
+    for (int __i = 0; __i < 8; __i++) {
+        __ret.val[0][__i]     = __a[2 * __i];
+        __ret.val[0][__i + 8] = __b[2 * __i];
+        __ret.val[1][__i]     = __a[2 * __i + 1];
+        __ret.val[1][__i + 8] = __b[2 * __i + 1];
+    }
+    return __ret;
+}
+
+static __inline__ uint8x16x2_t __attribute__((__always_inline__))
+vuzpq_u8(uint8x16_t __a, uint8x16_t __b)
+{
+    uint8x16x2_t __ret;
+    for (int __i = 0; __i < 8; __i++) {
+        __ret.val[0][__i]     = __a[2 * __i];
+        __ret.val[0][__i + 8] = __b[2 * __i];
+        __ret.val[1][__i]     = __a[2 * __i + 1];
+        __ret.val[1][__i + 8] = __b[2 * __i + 1];
+    }
+    return __ret;
+}
+
+/* === Zip / Interleave (2-vector) === */
+
+static __inline__ int32x4x2_t __attribute__((__always_inline__))
+vzipq_s32(int32x4_t __a, int32x4_t __b)
+{
+    int32x4x2_t __ret;
+    __ret.val[0][0] = __a[0]; __ret.val[0][1] = __b[0];
+    __ret.val[0][2] = __a[1]; __ret.val[0][3] = __b[1];
+    __ret.val[1][0] = __a[2]; __ret.val[1][1] = __b[2];
+    __ret.val[1][2] = __a[3]; __ret.val[1][3] = __b[3];
+    return __ret;
+}
+
+static __inline__ uint32x4x2_t __attribute__((__always_inline__))
+vzipq_u32(uint32x4_t __a, uint32x4_t __b)
+{
+    uint32x4x2_t __ret;
+    __ret.val[0][0] = __a[0]; __ret.val[0][1] = __b[0];
+    __ret.val[0][2] = __a[1]; __ret.val[0][3] = __b[1];
+    __ret.val[1][0] = __a[2]; __ret.val[1][1] = __b[2];
+    __ret.val[1][2] = __a[3]; __ret.val[1][3] = __b[3];
+    return __ret;
+}
+
+static __inline__ int16x8x2_t __attribute__((__always_inline__))
+vzipq_s16(int16x8_t __a, int16x8_t __b)
+{
+    int16x8x2_t __ret;
+    for (int __i = 0; __i < 4; __i++) {
+        __ret.val[0][2 * __i]     = __a[__i];
+        __ret.val[0][2 * __i + 1] = __b[__i];
+        __ret.val[1][2 * __i]     = __a[__i + 4];
+        __ret.val[1][2 * __i + 1] = __b[__i + 4];
+    }
+    return __ret;
+}
+
+static __inline__ uint16x8x2_t __attribute__((__always_inline__))
+vzipq_u16(uint16x8_t __a, uint16x8_t __b)
+{
+    uint16x8x2_t __ret;
+    for (int __i = 0; __i < 4; __i++) {
+        __ret.val[0][2 * __i]     = __a[__i];
+        __ret.val[0][2 * __i + 1] = __b[__i];
+        __ret.val[1][2 * __i]     = __a[__i + 4];
+        __ret.val[1][2 * __i + 1] = __b[__i + 4];
+    }
+    return __ret;
+}
+
+static __inline__ int8x16x2_t __attribute__((__always_inline__))
+vzipq_s8(int8x16_t __a, int8x16_t __b)
+{
+    int8x16x2_t __ret;
+    for (int __i = 0; __i < 8; __i++) {
+        __ret.val[0][2 * __i]     = __a[__i];
+        __ret.val[0][2 * __i + 1] = __b[__i];
+        __ret.val[1][2 * __i]     = __a[__i + 8];
+        __ret.val[1][2 * __i + 1] = __b[__i + 8];
+    }
+    return __ret;
+}
+
+static __inline__ uint8x16x2_t __attribute__((__always_inline__))
+vzipq_u8(uint8x16_t __a, uint8x16_t __b)
+{
+    uint8x16x2_t __ret;
+    for (int __i = 0; __i < 8; __i++) {
+        __ret.val[0][2 * __i]     = __a[__i];
+        __ret.val[0][2 * __i + 1] = __b[__i];
+        __ret.val[1][2 * __i]     = __a[__i + 8];
+        __ret.val[1][2 * __i + 1] = __b[__i + 8];
+    }
+    return __ret;
+}
+
 /* === Reinterpret casts: u32 <-> u64 === */
 
 /* === SHA-256 crypto intrinsics (software implementation) === */

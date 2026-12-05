@@ -58,7 +58,7 @@ impl Lowerer {
     /// Check if a TypeSpecifier is a transparent union (passed as first member for ABI).
     pub(super) fn is_transparent_union(&self, ts: &TypeSpecifier) -> bool {
         let key = match ts {
-            TypeSpecifier::Union(tag, _, _, _, _) => {
+            TypeSpecifier::Union(tag, _, _, _, _, _) => {
                 tag.as_ref().map(|t| -> Rc<str> { format!("union.{}", t).into() })
             }
             TypeSpecifier::TypedefName(name) => {
@@ -276,33 +276,33 @@ impl Lowerer {
     /// Returns an Rc<StructLayout> for cheap cloning.
     fn struct_union_layout(&self, ts: &TypeSpecifier) -> Option<RcLayout> {
         match ts {
-            TypeSpecifier::Struct(tag, Some(fields), is_packed, pragma_pack, _) => {
+            TypeSpecifier::Struct(tag, Some(fields), is_packed, pragma_pack, _, is_ms_struct) => {
                 // Use cached layout for tagged structs
                 if let Some(tag) = tag {
                     if let Some(layout) = self.types.borrow_struct_layouts().get(&format!("struct.{}", tag)) {
                         return Some(layout.clone());
                     }
                 }
-                Some(Rc::new(self.compute_struct_union_layout_packed(fields, false, *is_packed, *pragma_pack)))
+                Some(Rc::new(self.compute_struct_union_layout_packed(fields, false, *is_packed, *pragma_pack, *is_ms_struct)))
             }
-            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, _) => {
+            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, _, is_ms_struct) => {
                 // Use cached layout for tagged unions
                 if let Some(tag) = tag {
                     if let Some(layout) = self.types.borrow_struct_layouts().get(&format!("union.{}", tag)) {
                         return Some(layout.clone());
                     }
                 }
-                Some(Rc::new(self.compute_struct_union_layout_packed(fields, true, *is_packed, *pragma_pack)))
+                Some(Rc::new(self.compute_struct_union_layout_packed(fields, true, *is_packed, *pragma_pack, *is_ms_struct)))
             }
-            TypeSpecifier::Struct(Some(tag), None, _, _, _) =>
+            TypeSpecifier::Struct(Some(tag), None, _, _, _, _) =>
                 self.get_struct_union_layout_by_tag("struct", tag),
-            TypeSpecifier::Union(Some(tag), None, _, _, _) =>
+            TypeSpecifier::Union(Some(tag), None, _, _, _, _) =>
                 self.get_struct_union_layout_by_tag("union", tag),
             _ => None,
         }
     }
 
-    pub(super) fn compute_struct_union_layout_packed(&self, fields: &[StructFieldDecl], is_union: bool, is_packed: bool, pragma_pack: Option<usize>) -> StructLayout {
+    pub(super) fn compute_struct_union_layout_packed(&self, fields: &[StructFieldDecl], is_union: bool, is_packed: bool, pragma_pack: Option<usize>, is_ms_struct: bool) -> StructLayout {
         let struct_fields: Vec<StructField> = fields.iter().map(|f| {
             let bit_width = f.bit_width.as_ref().and_then(|bw| {
                 self.eval_const_expr(bw).and_then(|c| c.to_u32())
@@ -339,7 +339,7 @@ impl Lowerer {
             let max_field_align = if is_packed { Some(1) } else { pragma_pack };
             StructLayout::for_union_with_packing(&struct_fields, max_field_align, &*self.types.borrow_struct_layouts())
         } else {
-            StructLayout::for_struct(&struct_fields, is_packed, pragma_pack, &*self.types.borrow_struct_layouts())
+            StructLayout::for_struct_with_options(&struct_fields, is_packed, pragma_pack, is_ms_struct, &*self.types.borrow_struct_layouts())
         }
     }
 

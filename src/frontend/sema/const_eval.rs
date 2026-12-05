@@ -882,7 +882,7 @@ impl<'a> SemaConstEval<'a> {
                 Some(elem_size * n as usize)
             }
             TypeSpecifier::Array(_, None) => Some(ptr_sz), // incomplete array
-            TypeSpecifier::Struct(tag, fields, is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Struct(tag, fields, is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
                 // Look up cached layout for tagged structs
                 if let Some(tag) = tag {
                     let key = format!("struct.{}", tag);
@@ -893,7 +893,7 @@ impl<'a> SemaConstEval<'a> {
                 if let Some(fields) = fields {
                     let struct_fields = self.convert_struct_fields(fields);
                     if !struct_fields.is_empty() {
-                        let mut layout = crate::common::types::StructLayout::for_struct(&struct_fields, *is_packed, *pragma_pack, &*self.types.borrow_struct_layouts());
+                        let mut layout = crate::common::types::StructLayout::for_struct_with_options(&struct_fields, *is_packed, *pragma_pack, *is_ms_struct, &*self.types.borrow_struct_layouts());
                         if let Some(a) = struct_aligned {
                             if *a > layout.align {
                                 layout.align = *a;
@@ -906,7 +906,7 @@ impl<'a> SemaConstEval<'a> {
                 }
                 Some(0)
             }
-            TypeSpecifier::Union(tag, fields, is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Union(tag, fields, is_packed, pragma_pack, struct_aligned, _) => {
                 if let Some(tag) = tag {
                     let key = format!("union.{}", tag);
                     if let Some(layout) = self.types.borrow_struct_layouts().get(&key) {
@@ -1011,7 +1011,7 @@ impl<'a> SemaConstEval<'a> {
             TypeSpecifier::ComplexLongDouble => if ptr_sz == 4 { 4 } else { 16 },
             TypeSpecifier::Pointer(_, _) | TypeSpecifier::FunctionPointer(_, _, _) => ptr_sz,
             TypeSpecifier::Array(elem, _) => self.alignof_type_spec(elem),
-            TypeSpecifier::Struct(tag, fields, is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Struct(tag, fields, is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
                 if let Some(tag) = tag {
                     let key = format!("struct.{}", tag);
                     if let Some(layout) = self.types.borrow_struct_layouts().get(&key) {
@@ -1021,7 +1021,7 @@ impl<'a> SemaConstEval<'a> {
                 if let Some(fields) = fields {
                     let struct_fields = self.convert_struct_fields(fields);
                     if !struct_fields.is_empty() {
-                        let mut layout = crate::common::types::StructLayout::for_struct(&struct_fields, *is_packed, *pragma_pack, &*self.types.borrow_struct_layouts());
+                        let mut layout = crate::common::types::StructLayout::for_struct_with_options(&struct_fields, *is_packed, *pragma_pack, *is_ms_struct, &*self.types.borrow_struct_layouts());
                         if let Some(a) = struct_aligned {
                             if *a > layout.align {
                                 layout.align = *a;
@@ -1032,7 +1032,7 @@ impl<'a> SemaConstEval<'a> {
                 }
                 struct_aligned.unwrap_or(1)
             }
-            TypeSpecifier::Union(tag, fields, is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Union(tag, fields, is_packed, pragma_pack, struct_aligned, _) => {
                 if let Some(tag) = tag {
                     let key = format!("union.{}", tag);
                     if let Some(layout) = self.types.borrow_struct_layouts().get(&key) {
@@ -1215,14 +1215,14 @@ fn ctype_from_type_spec(spec: &TypeSpecifier, types: &TypeContext) -> CType {
                 CType::Int // fallback
             }
         }
-        TypeSpecifier::Struct(tag, _, _, _, _) => {
+        TypeSpecifier::Struct(tag, _, _, _, _, _) => {
             if let Some(tag) = tag {
                 CType::Struct(format!("struct.{}", tag).into())
             } else {
                 CType::Int // anonymous struct without context
             }
         }
-        TypeSpecifier::Union(tag, _, _, _, _) => {
+        TypeSpecifier::Union(tag, _, _, _, _, _) => {
             if let Some(tag) = tag {
                 CType::Union(format!("union.{}", tag).into())
             } else {

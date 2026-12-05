@@ -23,10 +23,10 @@ impl Lowerer {
     /// nested struct/union types defined in the fields.
     pub(super) fn register_struct_type(&mut self, ts: &TypeSpecifier) {
         match ts {
-            TypeSpecifier::Struct(tag, Some(fields), is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Struct(tag, Some(fields), is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
                 // Recursively register nested struct/union types in fields
                 self.register_nested_struct_types(fields);
-                let mut layout = self.compute_struct_union_layout_packed(fields, false, *is_packed, *pragma_pack);
+                let mut layout = self.compute_struct_union_layout_packed(fields, false, *is_packed, *pragma_pack, *is_ms_struct);
                 // Apply struct-level __attribute__((aligned(N))): sets minimum alignment
                 if let Some(a) = struct_aligned {
                     if *a > layout.align {
@@ -43,10 +43,10 @@ impl Lowerer {
                     self.invalidate_ctype_cache_scoped(&key);
                 }
             }
-            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, struct_aligned) => {
+            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
                 // Recursively register nested struct/union types in fields
                 self.register_nested_struct_types(fields);
-                let mut layout = self.compute_struct_union_layout_packed(fields, true, *is_packed, *pragma_pack);
+                let mut layout = self.compute_struct_union_layout_packed(fields, true, *is_packed, *pragma_pack, *is_ms_struct);
                 // Apply struct-level __attribute__((aligned(N))): sets minimum alignment
                 if let Some(a) = struct_aligned {
                     if *a > layout.align {
@@ -90,11 +90,11 @@ impl Lowerer {
     /// Walk a TypeSpecifier and register any struct/union definitions found within it.
     fn register_nested_in_type_spec(&mut self, ts: &TypeSpecifier) {
         match ts {
-            TypeSpecifier::Struct(_tag, Some(_fields), _, _, _) => {
+            TypeSpecifier::Struct(_tag, Some(_fields), _, _, _, _) => {
                 // This is a struct definition inside a field (named or anonymous) - register it
                 self.register_struct_type(ts);
             }
-            TypeSpecifier::Union(_tag, Some(_fields), _, _, _) => {
+            TypeSpecifier::Union(_tag, Some(_fields), _, _, _, _) => {
                 // This is a union definition inside a field (named or anonymous) - register it
                 self.register_struct_type(ts);
             }
@@ -125,7 +125,7 @@ impl Lowerer {
     /// Returns the layout map key if the type is a union (directly or via typedef).
     pub(super) fn union_layout_key(&self, ts: &TypeSpecifier) -> Option<String> {
         match ts {
-            TypeSpecifier::Union(tag, _, _, _, _) => {
+            TypeSpecifier::Union(tag, _, _, _, _, _) => {
                 let prefix = "union.";
                 tag.as_ref().map(|name| format!("{}{}", prefix, name))
             }
@@ -185,7 +185,7 @@ impl Lowerer {
         }
         let ts = self.resolve_type_spec(ts);
         match ts {
-            TypeSpecifier::Struct(tag, Some(fields), is_packed, pragma_pack, _) => {
+            TypeSpecifier::Struct(tag, Some(fields), is_packed, pragma_pack, _, is_ms_struct) => {
                 if let Some(tag) = tag {
                     let layouts = self.types.borrow_struct_layouts();
                     if let Some(layout) = layouts.get(&format!("struct.{}", tag))
@@ -194,9 +194,9 @@ impl Lowerer {
                         return Some(layout.clone());
                     }
                 }
-                Some(Rc::new(self.compute_struct_union_layout_packed(fields, false, *is_packed, *pragma_pack)))
+                Some(Rc::new(self.compute_struct_union_layout_packed(fields, false, *is_packed, *pragma_pack, *is_ms_struct)))
             }
-            TypeSpecifier::Struct(Some(tag), None, _, _, _) => {
+            TypeSpecifier::Struct(Some(tag), None, _, _, _, _) => {
                 let layouts = self.types.borrow_struct_layouts();
                 layouts.get(&format!("struct.{}", tag)).cloned()
                     .or_else(|| {
@@ -205,7 +205,7 @@ impl Lowerer {
                         layouts.get(tag.as_str()).cloned()
                     })
             }
-            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, _) => {
+            TypeSpecifier::Union(tag, Some(fields), is_packed, pragma_pack, _, is_ms_struct) => {
                 if let Some(tag) = tag {
                     let layouts = self.types.borrow_struct_layouts();
                     if let Some(layout) = layouts.get(&format!("union.{}", tag))
@@ -214,9 +214,9 @@ impl Lowerer {
                         return Some(layout.clone());
                     }
                 }
-                Some(Rc::new(self.compute_struct_union_layout_packed(fields, true, *is_packed, *pragma_pack)))
+                Some(Rc::new(self.compute_struct_union_layout_packed(fields, true, *is_packed, *pragma_pack, *is_ms_struct)))
             }
-            TypeSpecifier::Union(Some(tag), None, _, _, _) => {
+            TypeSpecifier::Union(Some(tag), None, _, _, _, _) => {
                 let layouts = self.types.borrow_struct_layouts();
                 layouts.get(&format!("union.{}", tag)).cloned()
                     .or_else(|| {

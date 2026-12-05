@@ -158,6 +158,11 @@ pub struct SemanticAnalyzer {
     /// check. Uses RefCell for interior mutability since resolve_struct_or_union
     /// takes &self.
     defined_structs: RefCell<FxHashSet<String>>,
+    /// File-scope tentative definitions whose struct/union type was incomplete
+    /// at the declaration site (`struct foo A; struct foo { ... };`). Per C11
+    /// 6.9.2p3 these are valid as long as the type is completed before the end
+    /// of the translation unit; verified at the end of `analyze()`.
+    pending_tentative_incomplete: Vec<(String, String, Span)>,
 }
 
 impl SemanticAnalyzer {
@@ -169,6 +174,7 @@ impl SemanticAnalyzer {
             not_const_binops: Default::default(),
             diagnostics: RefCell::new(DiagnosticEngine::new()),
             defined_structs: RefCell::new(FxHashSet::default()),
+            pending_tentative_incomplete: Vec::new(),
         };
         // Pre-populate with common implicit declarations
         analyzer.declare_implicit_functions();
@@ -190,6 +196,14 @@ impl SemanticAnalyzer {
                 ExternalDecl::TopLevelAsm(_) => {
                     // Top-level asm is passed through verbatim; no semantic analysis needed
                 }
+            }
+        }
+        for (var_name, key, span) in self.pending_tentative_incomplete.drain(..) {
+            if !self.defined_structs.borrow().contains(&key) {
+                self.diagnostics.borrow_mut().error(
+                    format!("storage size of '{}' isn't known", var_name),
+                    span,
+                );
             }
         }
         let diag = self.diagnostics.borrow();
@@ -312,7 +326,7 @@ impl SemanticAnalyzer {
 
     // === Declaration analysis ===
 
-    fn analyze_declaration(&mut self, decl: &Declaration, _is_global: bool) {
+    fn analyze_declaration(&mut self, decl: &Declaration, is_global: bool) {
         // Register enum constants from this declaration's type specifier.
         // This recursively walks into struct/union fields to find inline
         // enum definitions (e.g., `struct { enum { A, B } mode; }`).
@@ -517,17 +531,31 @@ impl SemanticAnalyzer {
                 while let CType::Array(inner, _) = elem_type {
                     elem_type = inner;
                 }
-                let is_incomplete = match elem_type {
+                let incomplete_key = match elem_type {
                     CType::Struct(key) | CType::Union(key) => {
-                        !self.defined_structs.borrow().contains(&**key)
+                        if !self.defined_structs.borrow().contains(&**key) {
+                            Some(key.to_string())
+                        } else {
+                            None
+                        }
                     }
-                    _ => false,
+                    _ => None,
                 };
-                if is_incomplete {
-                    self.diagnostics.borrow_mut().error(
-                        format!("storage size of '{}' isn't known", init_decl.name),
-                        init_decl.span,
-                    );
+                if let Some(key) = incomplete_key {
+                    // C11 6.9.2p3: a file-scope tentative definition (no initializer)
+                    // may have an incomplete type if completed before end of TU.
+                    if is_global && init_decl.init.is_none() {
+                        self.pending_tentative_incomplete.push((
+                            init_decl.name.clone(),
+                            key,
+                            init_decl.span,
+                        ));
+                    } else {
+                        self.diagnostics.borrow_mut().error(
+                            format!("storage size of '{}' isn't known", init_decl.name),
+                            init_decl.span,
+                        );
+                    }
                 }
             }
 
@@ -843,8 +871,8 @@ impl SemanticAnalyzer {
                     self.result.type_context.enum_types.insert(tag.clone(), et);
                 }
             }
-            TypeSpecifier::Struct(_, Some(fields), _, _, _)
-            | TypeSpecifier::Union(_, Some(fields), _, _, _) => {
+            TypeSpecifier::Struct(_, Some(fields), _, _, _, _)
+            | TypeSpecifier::Union(_, Some(fields), _, _, _, _) => {
                 for field in fields {
                     self.collect_enum_constants_from_type_spec(&field.type_spec);
                 }
@@ -2050,7 +2078,7 @@ impl SemanticAnalyzer {
     /// Reports an error like GCC: "invalid application of 'sizeof' to incomplete type"
     fn check_sizeof_incomplete_type(&self, ts: &TypeSpecifier, span: Span) {
         match ts {
-            TypeSpecifier::Struct(Some(tag), None, _, _, _) => {
+            TypeSpecifier::Struct(Some(tag), None, _, _, _, _) => {
                 // Reference to a named struct with no inline body.
                 // Check if it was previously defined (key format: "struct.tag").
                 let key = format!("struct.{}", tag);
@@ -2061,7 +2089,7 @@ impl SemanticAnalyzer {
                     );
                 }
             }
-            TypeSpecifier::Union(Some(tag), None, _, _, _) => {
+            TypeSpecifier::Union(Some(tag), None, _, _, _, _) => {
                 let key = format!("union.{}", tag);
                 if !self.defined_structs.borrow().contains(key.as_str()) {
                     self.diagnostics.borrow_mut().error(
@@ -2221,6 +2249,7 @@ impl type_builder::TypeConvertContext for SemanticAnalyzer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_struct_or_union(
         &self,
         name: &Option<String>,
@@ -2229,6 +2258,7 @@ impl type_builder::TypeConvertContext for SemanticAnalyzer {
         is_packed: bool,
         pragma_pack: Option<usize>,
         struct_aligned: Option<usize>,
+        is_ms_struct: bool,
     ) -> CType {
         let prefix = if is_union { "union" } else { "struct" };
         let mut struct_fields = fields.as_ref().map(|f| self.convert_struct_fields(f)).unwrap_or_default();
@@ -2264,7 +2294,7 @@ impl type_builder::TypeConvertContext for SemanticAnalyzer {
             let mut layout = if is_union {
                 StructLayout::for_union_with_packing(&struct_fields, max_field_align, &*self.result.type_context.borrow_struct_layouts())
             } else {
-                StructLayout::for_struct(&struct_fields, is_packed, pragma_pack, &*self.result.type_context.borrow_struct_layouts())
+                StructLayout::for_struct_with_options(&struct_fields, is_packed, pragma_pack, is_ms_struct, &*self.result.type_context.borrow_struct_layouts())
             };
             if let Some(a) = struct_aligned {
                 if a > layout.align {

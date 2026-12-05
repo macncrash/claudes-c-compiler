@@ -303,6 +303,10 @@ pub struct Parser {
     pub(super) pragma_pack_stack: Vec<Option<usize>>,
     /// Current #pragma pack alignment. None means default (natural) alignment.
     pub(super) pragma_pack_align: Option<usize>,
+    /// Current #pragma ms_struct on/off state.
+    pub(super) pragma_ms_struct: bool,
+    /// Per-struct attribute override from __attribute__((ms_struct / gcc_struct)).
+    pub(super) parsing_ms_struct: Option<bool>,
     /// Stack for #pragma GCC visibility push/pop.
     /// Each entry is the visibility string (e.g., "hidden", "default").
     pub(super) pragma_visibility_stack: Vec<String>,
@@ -346,6 +350,8 @@ impl Parser {
             attrs: ParsedDeclAttrs::default(),
             pragma_pack_stack: Vec::new(),
             pragma_pack_align: None,
+            pragma_ms_struct: false,
+            parsing_ms_struct: None,
             pragma_visibility_stack: Vec::new(),
             pragma_default_visibility: None,
             error_count: 0,
@@ -824,6 +830,8 @@ impl Parser {
                 }
             }
             "packed" | "__packed__" => { *is_packed = true; self.advance(); }
+            "ms_struct" | "__ms_struct__" => { self.parsing_ms_struct = Some(true); self.advance(); }
+            "gcc_struct" | "__gcc_struct__" => { self.parsing_ms_struct = Some(false); self.advance(); }
             "aligned" | "__aligned__" => {
                 self.advance();
                 if matches!(self.peek(), TokenKind::LParen) {
@@ -1137,6 +1145,16 @@ impl Parser {
                 self.pragma_pack_align = None;
                 true
             }
+            TokenKind::PragmaMsStructOn => {
+                self.advance();
+                self.pragma_ms_struct = true;
+                true
+            }
+            TokenKind::PragmaMsStructOff => {
+                self.advance();
+                self.pragma_ms_struct = false;
+                true
+            }
             _ => false,
         }
     }
@@ -1361,8 +1379,8 @@ impl Parser {
             TypeSpecifier::ComplexDouble => if ptr_sz == 4 { 4 } else { 8 },
             TypeSpecifier::ComplexLongDouble => if ptr_sz == 4 { 4 } else { 16 },
             TypeSpecifier::Array(elem, _) => Self::alignof_type_spec(elem, tag_aligns),
-            TypeSpecifier::Struct(name, fields, is_packed, _, struct_aligned)
-            | TypeSpecifier::Union(name, fields, is_packed, _, struct_aligned) => {
+            TypeSpecifier::Struct(name, fields, is_packed, _, struct_aligned, _)
+            | TypeSpecifier::Union(name, fields, is_packed, _, struct_aligned, _) => {
                 if *is_packed { return 1; }
                 // Explicit struct/union-level __attribute__((aligned(N))) overrides
                 let mut align = struct_aligned.unwrap_or(0);

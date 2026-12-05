@@ -321,7 +321,17 @@ impl Lowerer {
 
     fn compute_global_alignment(&self, decl: &Declaration, da: &DeclAnalysis) -> (usize, bool) {
         let c_align = self.alignof_type(&decl.type_spec);
-        let natural = if c_align > 0 { c_align.max(da.var_ty.align()) } else { da.var_ty.align() };
+        // For non-pointer structs/arrays, da.var_ty is IrType::Ptr (an IR handle),
+        // not a pointer object; taking .max(da.var_ty.align()) would wrongly force
+        // 8-byte alignment on #pragma pack(1/2/4) or __attribute__((packed)) structs.
+        let is_ptr_object = da.is_pointer || da.is_array_of_pointers || da.is_array_of_func_ptrs;
+        let natural = if c_align > 0 && !is_ptr_object && (da.is_struct || da.is_array) {
+            c_align
+        } else if c_align > 0 {
+            c_align.max(da.var_ty.align())
+        } else {
+            da.var_ty.align()
+        };
         let mut explicit = if let Some(ref alignas_ts) = decl.alignas_type {
             Some(self.alignof_type(alignas_ts))
         } else {

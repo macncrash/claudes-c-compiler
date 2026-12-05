@@ -83,9 +83,9 @@ impl Lowerer {
                 // For anonymous structs (key like "__anon_struct_N"), use the
                 // full key as the tag so get_struct_layout_for_type can find it.
                 if let Some(tag) = key.strip_prefix("struct.") {
-                    TypeSpecifier::Struct(Some(tag.to_string()), None, false, None, None)
+                    TypeSpecifier::Struct(Some(tag.to_string()), None, false, None, None, false)
                 } else {
-                    TypeSpecifier::Struct(Some(key.to_string()), None, false, None, None)
+                    TypeSpecifier::Struct(Some(key.to_string()), None, false, None, None, false)
                 }
             }
             CType::Union(key) => {
@@ -93,9 +93,9 @@ impl Lowerer {
                 // For anonymous unions (key like "__anon_struct_N"), use the
                 // full key as the tag so get_struct_layout_for_type can find it.
                 if let Some(tag) = key.strip_prefix("union.") {
-                    TypeSpecifier::Union(Some(tag.to_string()), None, false, None, None)
+                    TypeSpecifier::Union(Some(tag.to_string()), None, false, None, None, false)
                 } else {
-                    TypeSpecifier::Union(Some(key.to_string()), None, false, None, None)
+                    TypeSpecifier::Union(Some(key.to_string()), None, false, None, None, false)
                 }
             }
             CType::Enum(et) => {
@@ -280,6 +280,7 @@ impl Lowerer {
     /// `is_union` selects between struct and union semantics.
     /// `is_packed` indicates __attribute__((packed)).
     /// `pragma_pack` is the #pragma pack(N) alignment, if any.
+    #[allow(clippy::too_many_arguments)]
     fn struct_or_union_to_ctype(
         &self,
         name: &Option<String>,
@@ -288,6 +289,7 @@ impl Lowerer {
         is_packed: bool,
         pragma_pack: Option<usize>,
         struct_aligned: Option<usize>,
+        is_ms_struct: bool,
     ) -> CType {
         let prefix = if is_union { "union" } else { "struct" };
         let wrap = |key: String| -> CType {
@@ -338,7 +340,7 @@ impl Lowerer {
             let mut layout = if is_union {
                 StructLayout::for_union_with_packing(&struct_fields, max_field_align, &*self.types.borrow_struct_layouts())
             } else {
-                StructLayout::for_struct(&struct_fields, is_packed, pragma_pack, &*self.types.borrow_struct_layouts())
+                StructLayout::for_struct_with_options(&struct_fields, is_packed, pragma_pack, is_ms_struct, &*self.types.borrow_struct_layouts())
             };
             // Apply struct-level __attribute__((aligned(N))): sets minimum alignment
             if let Some(a) = struct_aligned {
@@ -444,6 +446,7 @@ impl type_builder::TypeConvertContext for Lowerer {
         CType::Int // fallback for unresolved typedef
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_struct_or_union(
         &self,
         name: &Option<String>,
@@ -452,8 +455,9 @@ impl type_builder::TypeConvertContext for Lowerer {
         is_packed: bool,
         pragma_pack: Option<usize>,
         struct_aligned: Option<usize>,
+        is_ms_struct: bool,
     ) -> CType {
-        self.struct_or_union_to_ctype(name, fields, is_union, is_packed, pragma_pack, struct_aligned)
+        self.struct_or_union_to_ctype(name, fields, is_union, is_packed, pragma_pack, struct_aligned, is_ms_struct)
     }
 
     fn resolve_enum(&self, name: &Option<String>, variants: &Option<Vec<EnumVariant>>, is_packed: bool) -> CType {

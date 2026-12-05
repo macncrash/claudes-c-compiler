@@ -28,6 +28,7 @@ pub trait TypeConvertContext {
 
     /// Resolve a struct or union definition to its CType.
     /// Both phases compute layout, but lowering has caching and forward-declaration logic.
+    #[allow(clippy::too_many_arguments)]
     fn resolve_struct_or_union(
         &self,
         name: &Option<String>,
@@ -36,6 +37,7 @@ pub trait TypeConvertContext {
         is_packed: bool,
         pragma_pack: Option<usize>,
         struct_aligned: Option<usize>,
+        is_ms_struct: bool,
     ) -> CType;
 
     /// Resolve an enum type to its CType.
@@ -122,11 +124,11 @@ pub trait TypeConvertContext {
 
             // === Divergent cases (delegated to implementors) ===
             TypeSpecifier::TypedefName(name) => self.resolve_typedef(name),
-            TypeSpecifier::Struct(name, fields, is_packed, pragma_pack, struct_aligned) => {
-                self.resolve_struct_or_union(name, fields, false, *is_packed, *pragma_pack, *struct_aligned)
+            TypeSpecifier::Struct(name, fields, is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
+                self.resolve_struct_or_union(name, fields, false, *is_packed, *pragma_pack, *struct_aligned, *is_ms_struct)
             }
-            TypeSpecifier::Union(name, fields, is_packed, pragma_pack, struct_aligned) => {
-                self.resolve_struct_or_union(name, fields, true, *is_packed, *pragma_pack, *struct_aligned)
+            TypeSpecifier::Union(name, fields, is_packed, pragma_pack, struct_aligned, is_ms_struct) => {
+                self.resolve_struct_or_union(name, fields, true, *is_packed, *pragma_pack, *struct_aligned, *is_ms_struct)
             }
             // An enum with a fixed underlying type (C23 enum E : T) is T in size,
             // alignment and signedness, and compatible with it.

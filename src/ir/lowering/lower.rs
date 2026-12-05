@@ -1331,7 +1331,7 @@ impl Lowerer {
                     }
                 }
             }
-            TypeSpecifier::Struct(_, Some(fields), _, _, _) | TypeSpecifier::Union(_, Some(fields), _, _, _) => {
+            TypeSpecifier::Struct(_, Some(fields), _, _, _, _) | TypeSpecifier::Union(_, Some(fields), _, _, _, _) => {
                 for field in fields {
                     self.collect_enum_constants_impl(&field.type_spec, scoped);
                 }

@@ -457,6 +457,7 @@ impl Parser {
     }
 
     fn parse_struct_or_union_here(&mut self, is_struct: bool) -> TypeSpecifier {
+        let saved_ms_struct = self.parsing_ms_struct.take();
         let (mut is_packed, mut struct_aligned, _, _) = self.parse_gcc_attributes();
         let name = if let TokenKind::Identifier(n) = self.peek() {
             let n = n.clone();
@@ -469,13 +470,13 @@ impl Parser {
         is_packed = is_packed || packed2;
         if aligned2.is_some() { struct_aligned = aligned2; }
         let fields = if matches!(self.peek(), TokenKind::LBrace) {
-            // Save and restore parsing_const across struct field parsing.
-            // Field types may contain `const` (e.g., `const int *p`), and without
-            // this save/restore the const from field types leaks into the outer
-            // declaration, incorrectly marking non-const variables as const.
+            // Save and restore parsing_const and parsing_ms_struct across struct field parsing
+            // so inner fields/nested structs don't leak attributes to the outer struct.
             let saved_const = self.attrs.parsing_const();
+            let saved_outer_ms = self.parsing_ms_struct.take();
             let f = self.parse_struct_fields();
             self.attrs.set_const(saved_const);
+            self.parsing_ms_struct = saved_outer_ms;
             Some(f)
         } else {
             None
@@ -483,12 +484,14 @@ impl Parser {
         let (packed3, aligned3, _, _) = self.parse_gcc_attributes();
         is_packed = is_packed || packed3;
         if aligned3.is_some() { struct_aligned = aligned3; }
+        let is_ms_struct = self.parsing_ms_struct.unwrap_or(self.pragma_ms_struct);
+        self.parsing_ms_struct = saved_ms_struct;
         // Apply current #pragma pack alignment to struct definition
         let max_field_align = self.pragma_pack_align;
         let ts = if is_struct {
-            TypeSpecifier::Struct(name, fields, is_packed, max_field_align, struct_aligned)
+            TypeSpecifier::Struct(name, fields, is_packed, max_field_align, struct_aligned, is_ms_struct)
         } else {
-            TypeSpecifier::Union(name, fields, is_packed, max_field_align, struct_aligned)
+            TypeSpecifier::Union(name, fields, is_packed, max_field_align, struct_aligned, is_ms_struct)
         };
         // Record alignment for named struct/union definitions so that later
         // tag-only references (e.g., __alignof__(struct foo)) can look it up.

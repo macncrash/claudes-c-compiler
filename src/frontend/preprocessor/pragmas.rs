@@ -25,6 +25,19 @@ impl Preprocessor {
             return self.handle_pragma_pack(pack_content.trim());
         }
 
+        // Handle #pragma ms_struct on|off|reset
+        if let Some(ms_content) = rest.strip_prefix("ms_struct") {
+            if self.macros.asm_mode {
+                return None;
+            }
+            let arg = ms_content.trim();
+            return match arg {
+                "on" => Some("__ccc_ms_struct_on ;\n".to_string()),
+                "off" | "reset" => Some("__ccc_ms_struct_off ;\n".to_string()),
+                _ => None,
+            };
+        }
+
         // Handle #pragma push_macro("name") / pop_macro("name")
         if let Some(push_content) = rest.strip_prefix("push_macro") {
             self.handle_pragma_push_macro(push_content.trim());

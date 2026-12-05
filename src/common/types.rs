@@ -556,10 +556,11 @@ struct StructLayoutBuilder {
     contiguous_bf: bool,
     struct_packed: bool,
     pragma: Option<usize>,
+    ms_struct: bool,
 }
 
 impl StructLayoutBuilder {
-    fn new(field_count: usize, struct_packed: bool, pragma: Option<usize>) -> Self {
+    fn new(field_count: usize, struct_packed: bool, pragma: Option<usize>, ms_struct: bool) -> Self {
         Self {
             offset: 0,
             max_align: 1,
@@ -568,9 +569,10 @@ impl StructLayoutBuilder {
             bf_bit_pos: 0,
             bf_unit_size: 0,
             in_bitfield: false,
-            contiguous_bf: struct_packed || pragma.is_some(),
+            contiguous_bf: !ms_struct && (struct_packed || pragma.is_some()),
             struct_packed,
             pragma,
+            ms_struct,
         }
     }
 
@@ -710,11 +712,58 @@ impl StructLayoutBuilder {
         self.in_bitfield = true;
     }
 
+    /// Layout a bitfield under MS struct rules (__attribute__((ms_struct)) / #pragma ms_struct on):
+    /// adjacent bitfields share a storage unit only if their declared types have the same size
+    /// and the new field fits in the remaining bits; otherwise the prior storage unit closes at
+    /// its full declared size and a new unit begins aligned to field_align.
+    fn layout_ms_struct_bitfield(&mut self, field: &StructField, bw: u32,
+                                 field_size: usize, field_align: usize) {
+        let unit_bits = (field_size * 8) as u32;
+        let can_share = self.in_bitfield
+            && self.bf_unit_size == field_size
+            && self.bf_bit_pos + bw <= unit_bits;
+        if can_share {
+            let bit_off = self.bf_bit_pos;
+            self.field_layouts.push(StructFieldLayout {
+                name: field.name.clone(),
+                offset: self.bf_unit_offset,
+                ty: field.ty.clone(),
+                bit_offset: Some(bit_off),
+                bit_width: Some(bw),
+                is_volatile: field.is_volatile,
+                is_const: field.is_const,
+            });
+            self.bf_bit_pos += bw;
+        } else {
+            if self.in_bitfield {
+                self.offset = self.bf_unit_offset + self.bf_unit_size;
+            }
+            self.offset = align_up(self.offset, field_align);
+            self.bf_unit_offset = self.offset;
+            self.bf_unit_size = field_size;
+            self.bf_bit_pos = bw;
+            self.in_bitfield = true;
+            self.field_layouts.push(StructFieldLayout {
+                name: field.name.clone(),
+                offset: self.bf_unit_offset,
+                ty: field.ty.clone(),
+                bit_offset: Some(0),
+                bit_width: Some(bw),
+                is_volatile: field.is_volatile,
+                is_const: field.is_const,
+            });
+        }
+    }
+
     /// Layout a regular (non-bitfield) field.
     fn layout_regular_field(&mut self, field: &StructField, field_size: usize, field_align: usize) {
         if self.in_bitfield {
-            let total_bits = (self.bf_unit_offset * 8) as u32 + self.bf_bit_pos;
-            self.offset = (total_bits as usize).div_ceil(8);
+            if self.ms_struct {
+                self.offset = self.bf_unit_offset + self.bf_unit_size;
+            } else {
+                let total_bits = (self.bf_unit_offset * 8) as u32 + self.bf_bit_pos;
+                self.offset = (total_bits as usize).div_ceil(8);
+            }
             self.in_bitfield = false;
         }
 
@@ -740,10 +789,15 @@ impl StructLayoutBuilder {
     fn finalize(mut self) -> StructLayout {
         // The size is the bits used, rounded to the struct's alignment, not
         // the end of the last storage unit: under #pragma pack(2),
-        // { int a : 4; } is 2 bytes.
+        // { int a : 4; } is 2 bytes. Under ms_struct, the full storage unit
+        // of the trailing bitfield is always reserved.
         if self.in_bitfield {
-            let total_bits = (self.bf_unit_offset * 8) as u32 + self.bf_bit_pos;
-            self.offset = (total_bits as usize).div_ceil(8);
+            if self.ms_struct {
+                self.offset = self.bf_unit_offset + self.bf_unit_size;
+            } else {
+                let total_bits = (self.bf_unit_offset * 8) as u32 + self.bf_bit_pos;
+                self.offset = (total_bits as usize).div_ceil(8);
+            }
         }
 
         let size = align_up(self.offset, self.max_align);
@@ -848,9 +902,33 @@ impl StructLayout {
     /// `pragma`: the #pragma pack(N) in effect at its definition, capping every
     ///   member's alignment (an explicit aligned attribute too).
     /// `ctx`: provides struct/union layout lookup for nested struct/union field types.
-    pub fn for_struct(fields: &[StructField], struct_packed: bool, pragma: Option<usize>, ctx: &dyn StructLayoutProvider) -> Self {
-        let mut b = StructLayoutBuilder::new(fields.len(), struct_packed, pragma);
+    pub fn for_struct_with_options(fields: &[StructField], struct_packed: bool, pragma: Option<usize>, is_ms_struct: bool, ctx: &dyn StructLayoutProvider) -> Self {
+        let mut b = StructLayoutBuilder::new(fields.len(), struct_packed, pragma, is_ms_struct);
         for field in fields {
+            if is_ms_struct {
+                if field.bit_width == Some(0) {
+                    // Under ms_struct, a zero-width bitfield has an effect ONLY if
+                    // immediately preceded by a nonzero-width bitfield: it closes
+                    // the current storage unit, aligns to the zero-width field's
+                    // effective alignment, and raises struct alignment to match.
+                    // Otherwise it is completely ignored.
+                    if b.in_bitfield {
+                        let (zero_align, _) = b.compute_field_alignment(field, ctx);
+                        b.offset = b.bf_unit_offset + b.bf_unit_size;
+                        b.offset = align_up(b.offset, zero_align);
+                        b.in_bitfield = false;
+                        b.bf_bit_pos = 0;
+                    }
+                    continue;
+                }
+                let (field_align, field_size) = b.compute_field_alignment(field, ctx);
+                if let Some(bw) = field.bit_width {
+                    b.layout_ms_struct_bitfield(field, bw, field_size, field_align);
+                } else {
+                    b.layout_regular_field(field, field_size, field_align);
+                }
+                continue;
+            }
             // On Darwin a zero-width bit-field aligns what follows to its
             // type's natural alignment, even in a packed struct, and does not
             // raise the struct's: { long long : 0; int x; } is 4 bytes.

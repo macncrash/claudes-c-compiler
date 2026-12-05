@@ -992,6 +992,13 @@ impl Lexer {
             return Token::new(pack_tok, span);
         }
 
+        if text == "__ccc_ms_struct_on" {
+            return Token::new(TokenKind::PragmaMsStructOn, span);
+        }
+        if text == "__ccc_ms_struct_off" {
+            return Token::new(TokenKind::PragmaMsStructOff, span);
+        }
+
         // Check for synthetic pragma visibility directives emitted by preprocessor
         if let Some(vis_tok) = Self::try_pragma_visibility_token(text) {
             return Token::new(vis_tok, span);

@@ -119,6 +119,10 @@ pub enum TokenKind {
     PragmaPackPop,
     PragmaPackReset,
 
+    /// #pragma ms_struct on|off|reset, emitted by preprocessor as synthetic token.
+    PragmaMsStructOn,
+    PragmaMsStructOff,
+
     /// #pragma GCC visibility push(hidden|default|protected|internal), emitted by preprocessor.
     PragmaVisibilityPush(String),
     /// #pragma GCC visibility pop
@@ -299,6 +303,8 @@ impl std::fmt::Display for TokenKind {
             TokenKind::PragmaPackSet(_) | TokenKind::PragmaPackPush(_) |
             TokenKind::PragmaPackPushOnly | TokenKind::PragmaPackPop |
             TokenKind::PragmaPackReset => write!(f, "'#pragma pack'"),
+            TokenKind::PragmaMsStructOn | TokenKind::PragmaMsStructOff =>
+                write!(f, "'#pragma ms_struct'"),
             TokenKind::PragmaVisibilityPush(_) | TokenKind::PragmaVisibilityPop =>
                 write!(f, "'#pragma GCC visibility'"),
 

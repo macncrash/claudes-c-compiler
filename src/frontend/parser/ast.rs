@@ -527,10 +527,10 @@ pub enum TypeSpecifier {
     ComplexFloat,
     ComplexDouble,
     ComplexLongDouble,
-    /// Struct: (name, fields, is_packed, max_field_align from #pragma pack, struct-level aligned attribute)
-    Struct(Option<String>, Option<Vec<StructFieldDecl>>, bool, Option<usize>, Option<usize>),
-    /// Union: (name, fields, is_packed, max_field_align from #pragma pack, struct-level aligned attribute)
-    Union(Option<String>, Option<Vec<StructFieldDecl>>, bool, Option<usize>, Option<usize>),
+    /// Struct: (name, fields, is_packed, max_field_align from #pragma pack, struct-level aligned attribute, is_ms_struct)
+    Struct(Option<String>, Option<Vec<StructFieldDecl>>, bool, Option<usize>, Option<usize>, bool),
+    /// Union: (name, fields, is_packed, max_field_align from #pragma pack, struct-level aligned attribute, is_ms_struct)
+    Union(Option<String>, Option<Vec<StructFieldDecl>>, bool, Option<usize>, Option<usize>, bool),
     /// Enum: (name, variants, is_packed, fixed underlying type: C23 enum E : T)
     Enum(Option<String>, Option<Vec<EnumVariant>>, bool, Option<Box<TypeSpecifier>>),
     TypedefName(String),
