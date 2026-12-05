@@ -1,8 +1,8 @@
 {
  "meta": {
   "platform": "darwin-arm64",
-  "date": "2026-12-04",
-  "ccc_rev": "d64b28c4",
+  "date": "2026-12-05",
+  "ccc_rev": "0d5c4ac6",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -1150,6 +1150,9 @@
   "cases/merged_narrow_values": {
    "status": "pass"
   },
+  "cases/ms_struct_bitfield_layout": {
+   "status": "pass"
+  },
   "cases/mul_high_operand_slot": {
    "status": "pass"
   },
@@ -1376,6 +1379,9 @@
    "status": "pass"
   },
   "cases/symbol_sends": {
+   "status": "pass"
+  },
+  "cases/tentative_incomplete_struct_and_pack_align": {
    "status": "pass"
   },
   "cases/thread_local": {
@@ -6100,7 +6106,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16fd3b0bf 0x16fd3b0bf 0x16fd3b0bf 0x16fd3b0bf'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16fbef09f 0x16fbef09f 0x16fbef09f 0x16fbef09f'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
@@ -6656,8 +6662,7 @@
    "status": "pass"
   },
   "llvm-tests/UnitTests/2009-04-16-BitfieldInitialization": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): ld: pointer not aligned in '_t10'+0x4 (<tmp>/ccc.o)"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/2009-12-07-StructReturn": {
    "status": "pass"
@@ -6881,8 +6886,7 @@
    "status": "pass"
   },
   "llvm-tests/UnitTests/Integer/struct1": {
-   "status": "compile_error",
-   "detail": "struct1.c:21:1: error: storage size of 'A' isn't known"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/Integer/struct2": {
    "status": "pass"
@@ -6965,8 +6969,7 @@
    "detail": "aarch64_neon_intrinsics.c:72276:15: error: expected ';' after expression before 'arg1'"
   },
   "llvm-tests/UnitTests/Vector/NEON/simple": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/Vector/build": {
    "status": "pass"
@@ -7007,23 +7010,19 @@
    "status": "pass"
   },
   "llvm-tests/UnitTests/ms_struct-bitfield": {
-   "status": "crash",
-   "detail": "signal 6"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/ms_struct-bitfield-1": {
    "status": "pass"
   },
   "llvm-tests/UnitTests/ms_struct-bitfield-init": {
-   "status": "crash",
-   "detail": "signal 6"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/ms_struct-bitfield-init-1": {
-   "status": "compile_error",
-   "detail": "ms_struct-bitfield-init-1.c:22:33: error: size of array is negative"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/ms_struct_pack_layout": {
-   "status": "crash",
-   "detail": "signal 6"
+   "status": "pass"
   },
   "llvm-tests/UnitTests/ms_struct_pack_layout-1": {
    "status": "pass"
