@@ -2,7 +2,7 @@
  "meta": {
   "platform": "darwin-arm64",
   "date": "2026-12-05",
-  "ccc_rev": "0d5c4ac6",
+  "ccc_rev": "82c346e6",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -1000,6 +1000,9 @@
   "cases/hex_float_literals_exact": {
    "status": "pass"
   },
+  "cases/ieee_const_cmp_and_cinc": {
+   "status": "pass"
+  },
   "cases/indexed_local_arrays": {
    "status": "pass"
   },
@@ -1613,8 +1616,7 @@
    "status": "pass"
   },
   "gcc-torture-ieee/compare-fp-3": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+   "status": "pass"
   },
   "gcc-torture-ieee/compare-fp-4": {
    "status": "pass"
@@ -1650,8 +1652,7 @@
    "status": "pass"
   },
   "gcc-torture-ieee/fp-cmp-6": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+   "status": "pass"
   },
   "gcc-torture-ieee/fp-cmp-7": {
    "status": "ref_fail",
@@ -1670,8 +1671,7 @@
    "status": "pass"
   },
   "gcc-torture-ieee/fp-cmp-9": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+   "status": "pass"
   },
   "gcc-torture-ieee/fp-cmp-cond-1": {
    "status": "pass"
@@ -6106,7 +6106,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16fbef09f 0x16fbef09f 0x16fbef09f 0x16fbef09f'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16d3ef08f 0x16d3ef08f 0x16d3ef08f 0x16d3ef08f'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
