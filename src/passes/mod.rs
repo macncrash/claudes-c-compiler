@@ -571,7 +571,28 @@ pub(crate) fn run_passes(module: &mut IrModule, _opt_level: u32, target: crate::
         // Counted as a CFG change: copy propagation, constant folding and
         // GVN then clean up the copies.
         if iter == 0 && !disabled.contains("loop_unroll") {
-            let n = timed_pass!("loop_unroll", run_on_visited(module, &dirty, &mut changed, loop_unroll::unroll_function));
+            let mut next_block_id = module
+                .functions
+                .iter()
+                .flat_map(|f| f.blocks.iter())
+                .map(|b| b.label.0)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let n = timed_pass!("loop_unroll", {
+                let mut unrolled = 0usize;
+                for (i, func) in module.functions.iter_mut().enumerate() {
+                    if !dirty[i] || func.is_declaration || func.blocks.is_empty() {
+                        continue;
+                    }
+                    let c = loop_unroll::unroll_function_with_labels(func, &mut next_block_id);
+                    if c > 0 {
+                        changed[i] = true;
+                        unrolled += c;
+                    }
+                }
+                unrolled
+            });
             cur_pass_changes[0] += n;
             total_changes += n;
             total_changes_excl_dce += n;
