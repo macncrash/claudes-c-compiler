@@ -27,7 +27,7 @@ FUZZERS = {
     'abifuzz': True, 'abx': True, 'adfz': True, 'aifz': True, 'alfz': True, 'anfz': True, 'asmfz': True, 'atfz': True, 'bffuzz': True, 'bfrt': True, 'binfz': True,
     'cffuzz': True, 'cfuzz': False, 'clfz': True, 'cpfz': True, 'cqfz': True, 'cstfz': True, 'cufz': True, 'cvfz': True, 'cxfz': True, 'escfz': True,
     'ffuzz': True, 'fpfuzz': True, 'gnfz': True, 'gnufz': True, 'i128fz': True, 'ibfz': True, 'idfz': True, 'ifuzz': True,
-    'inlfz': True, 'lkfz': True, 'loopfuzz': True, 'lvfz': True, 'mathfz': True, 'memfz': True, 'mixfz': True, 'pfuzz': True, 'pkfz': True, 'rdfuzz': True, 'rngfz': True, 'rtfuzz': True, 'sfz': True,
+    'inlfz': True, 'lkfz': True, 'locinitfz': True, 'loopfuzz': True, 'lvfz': True, 'mathfz': True, 'memfz': True, 'mixfz': True, 'pfuzz': True, 'pkfz': True, 'rdfuzz': True, 'rngfz': True, 'rtfuzz': True, 'sfz': True,
     'sjfz': True, 'swfz': True, 'stfz': True, 'strfz': True, 'tlsfz': True, 'vafz': True, 'vafz2': True, 'vecfz': True,
     'vlafz': True, 'vlfz': True, 'vlfz2': True, 'vmfz': True, 'wrapfz': True, 'wsfz': True,
 }
