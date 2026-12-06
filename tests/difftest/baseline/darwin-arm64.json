@@ -1,8 +1,8 @@
 {
  "meta": {
   "platform": "darwin-arm64",
-  "date": "2026-12-05",
-  "ccc_rev": "82c346e6",
+  "date": "2026-12-06",
+  "ccc_rev": "b4339436",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -1157,6 +1157,9 @@
    "status": "pass"
   },
   "cases/mul_high_operand_slot": {
+   "status": "pass"
+  },
+  "cases/multi_block_unroll_and_arith_flags": {
    "status": "pass"
   },
   "cases/names_in_nested_scopes": {
@@ -6106,7 +6109,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16d3ef08f 0x16d3ef08f 0x16d3ef08f 0x16d3ef08f'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16dd7708f 0x16dd7708f 0x16dd7708f 0x16dd7708f'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
@@ -7050,6 +7053,469 @@
   },
   "llvm-tests/UnitTests/vla": {
    "status": "pass"
+  },
+  "tinycc-tests2/00_assignment": {
+   "status": "pass"
+  },
+  "tinycc-tests2/01_comment": {
+   "status": "pass"
+  },
+  "tinycc-tests2/02_printf": {
+   "status": "pass"
+  },
+  "tinycc-tests2/03_struct": {
+   "status": "pass"
+  },
+  "tinycc-tests2/04_for": {
+   "status": "pass"
+  },
+  "tinycc-tests2/05_array": {
+   "status": "pass"
+  },
+  "tinycc-tests2/06_case": {
+   "status": "pass"
+  },
+  "tinycc-tests2/07_function": {
+   "status": "pass"
+  },
+  "tinycc-tests2/08_while": {
+   "status": "pass"
+  },
+  "tinycc-tests2/09_do_while": {
+   "status": "pass"
+  },
+  "tinycc-tests2/100_c99array-decls": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/100_c99array-decls.c:40:20: error: static assertion failed due to requirement '__builtin_types_compatible_p(void *, const int (*)[n])': conditional transmits const to VLA elements"
+  },
+  "tinycc-tests2/101_cleanup": {
+   "status": "ref_fail",
+   "detail": "compile: compile timed out"
+  },
+  "tinycc-tests2/102_alignas": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/102_alignas.c:4:14: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]"
+  },
+  "tinycc-tests2/103_implicit_memmove": {
+   "status": "pass"
+  },
+  "tinycc-tests2/104_inline": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/105_local_extern": {
+   "status": "pass"
+  },
+  "tinycc-tests2/106_versym": {
+   "status": "pass"
+  },
+  "tinycc-tests2/107_stack_safe": {
+   "status": "pass"
+  },
+  "tinycc-tests2/108_constructor": {
+   "status": "pass"
+  },
+  "tinycc-tests2/109_float_struct_calling": {
+   "status": "pass"
+  },
+  "tinycc-tests2/10_pointer": {
+   "status": "pass"
+  },
+  "tinycc-tests2/110_average": {
+   "status": "pass"
+  },
+  "tinycc-tests2/111_conversion": {
+   "status": "pass"
+  },
+  "tinycc-tests2/112_backtrace": {
+   "status": "pass"
+  },
+  "tinycc-tests2/114_bound_signal": {
+   "status": "pass"
+  },
+  "tinycc-tests2/115_bound_setjmp": {
+   "status": "pass"
+  },
+  "tinycc-tests2/116_bound_setjmp2": {
+   "status": "pass"
+  },
+  "tinycc-tests2/117_builtins": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/118_switch": {
+   "status": "pass"
+  },
+  "tinycc-tests2/119_random_stuff": {
+   "status": "pass"
+  },
+  "tinycc-tests2/11_precedence": {
+   "status": "pass"
+  },
+  "tinycc-tests2/120_alias": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/120_alias.c:8:44: error: aliases are not supported on darwin"
+  },
+  "tinycc-tests2/121_struct_return": {
+   "status": "pass"
+  },
+  "tinycc-tests2/122_vla_reuse": {
+   "status": "pass"
+  },
+  "tinycc-tests2/123_vla_bug": {
+   "status": "pass"
+  },
+  "tinycc-tests2/124_atomic_counter": {
+   "status": "pass"
+  },
+  "tinycc-tests2/125_atomic_misc": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/126_bound_global": {
+   "status": "pass"
+  },
+  "tinycc-tests2/127_asm_goto": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/127_asm_goto.c:3:13: error: unrecognized instruction mnemonic, did you mean: cmp?"
+  },
+  "tinycc-tests2/128_run_atexit": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/129_scopes": {
+   "status": "link_error",
+   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/12_hashdefine": {
+   "status": "pass"
+  },
+  "tinycc-tests2/130_large_argument": {
+   "status": "pass"
+  },
+  "tinycc-tests2/131_return_struct_in_reg": {
+   "status": "pass"
+  },
+  "tinycc-tests2/132_bound_test": {
+   "status": "pass"
+  },
+  "tinycc-tests2/133_old_func": {
+   "status": "pass"
+  },
+  "tinycc-tests2/134_double_to_signed": {
+   "status": "pass"
+  },
+  "tinycc-tests2/135_func_arg_struct_compare": {
+   "status": "pass"
+  },
+  "tinycc-tests2/136_atomic_gcc_style": {
+   "status": "pass"
+  },
+  "tinycc-tests2/137_funcall_struct_args": {
+   "status": "pass"
+  },
+  "tinycc-tests2/138_arm64_encoding": {
+   "status": "pass"
+  },
+  "tinycc-tests2/139_arm64_errors": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/13_integer_literals": {
+   "status": "pass"
+  },
+  "tinycc-tests2/140_arm64_extasm": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/140_arm64_extasm.c:405:47: error: invalid input constraint 'Ump' in asm"
+  },
+  "tinycc-tests2/141_riscv_asm": {
+   "status": "pass"
+  },
+  "tinycc-tests2/142_int_conversion": {
+   "status": "pass"
+  },
+  "tinycc-tests2/143_void_expr": {
+   "status": "pass"
+  },
+  "tinycc-tests2/144_tls": {
+   "status": "pass"
+  },
+  "tinycc-tests2/145_winarm64_interlocked": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/145_winarm64_interlocked.c:2:10: fatal error: 'windows.h' file not found"
+  },
+  "tinycc-tests2/146_tls_extern": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/148_linker_symbols": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/149_parameter_qualifier_errors": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/149_parameter_qualifier_errors.c:5:13: error: cannot assign to variable 'pointer' with const-qualified type 'int *const'"
+  },
+  "tinycc-tests2/149_parameter_qualifiers": {
+   "status": "pass"
+  },
+  "tinycc-tests2/14_if": {
+   "status": "pass"
+  },
+  "tinycc-tests2/150_return_qualifiers": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/150_return_qualifiers.c:12:5: error: conflicting types for 'const_return'"
+  },
+  "tinycc-tests2/151_atomic_header": {
+   "status": "wrong_output",
+   "detail": "line 1: expected '1 1 1 42 8', got '1 1 0 42 8'"
+  },
+  "tinycc-tests2/152_designator_chain": {
+   "status": "wrong_output",
+   "detail": "line 1: expected 'g 2: 0,0 0,0 0,0 0,5 6,7 0,0', got 'g 2: 0,0 0,0 0,0 6,7 0,0 0,0'"
+  },
+  "tinycc-tests2/153_large_struct_args": {
+   "status": "pass"
+  },
+  "tinycc-tests2/156_typeof_unqual": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/156_typeof_unqual.c:6:45: error: unknown type name 'typeof_unqual'"
+  },
+  "tinycc-tests2/158_const_member_assignment": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/15_recursion": {
+   "status": "pass"
+  },
+  "tinycc-tests2/16_nesting": {
+   "status": "pass"
+  },
+  "tinycc-tests2/17_enum": {
+   "status": "pass"
+  },
+  "tinycc-tests2/18_include": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/18_include.c:42:10: fatal error: '../tests2/18_include2.h' file not found"
+  },
+  "tinycc-tests2/19_pointer_arithmetic": {
+   "status": "pass"
+  },
+  "tinycc-tests2/20_pointer_comparison": {
+   "status": "pass"
+  },
+  "tinycc-tests2/21_char_array": {
+   "status": "pass"
+  },
+  "tinycc-tests2/22_floating_point": {
+   "status": "pass"
+  },
+  "tinycc-tests2/23_type_coercion": {
+   "status": "pass"
+  },
+  "tinycc-tests2/24_math_library": {
+   "status": "pass"
+  },
+  "tinycc-tests2/25_quicksort": {
+   "status": "pass"
+  },
+  "tinycc-tests2/26_character_constants": {
+   "status": "pass"
+  },
+  "tinycc-tests2/27_sizeof": {
+   "status": "pass"
+  },
+  "tinycc-tests2/28_strings": {
+   "status": "pass"
+  },
+  "tinycc-tests2/29_array_address": {
+   "status": "pass"
+  },
+  "tinycc-tests2/30_hanoi": {
+   "status": "pass"
+  },
+  "tinycc-tests2/31_args": {
+   "status": "pass"
+  },
+  "tinycc-tests2/32_led": {
+   "status": "pass"
+  },
+  "tinycc-tests2/33_ternary_op": {
+   "status": "pass"
+  },
+  "tinycc-tests2/34_array_assignment": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/34_array_assignment.c:16:6: error: array type 'int[4]' is not assignable"
+  },
+  "tinycc-tests2/35_sizeof": {
+   "status": "pass"
+  },
+  "tinycc-tests2/36_array_initialisers": {
+   "status": "pass"
+  },
+  "tinycc-tests2/37_sprintf": {
+   "status": "pass"
+  },
+  "tinycc-tests2/38_multiple_array_index": {
+   "status": "pass"
+  },
+  "tinycc-tests2/39_typedef": {
+   "status": "pass"
+  },
+  "tinycc-tests2/40_stdio": {
+   "status": "pass"
+  },
+  "tinycc-tests2/41_hashif": {
+   "status": "pass"
+  },
+  "tinycc-tests2/42_function_pointer": {
+   "status": "pass"
+  },
+  "tinycc-tests2/43_void_param": {
+   "status": "pass"
+  },
+  "tinycc-tests2/44_scoped_declarations": {
+   "status": "pass"
+  },
+  "tinycc-tests2/45_empty_for": {
+   "status": "pass"
+  },
+  "tinycc-tests2/46_grep": {
+   "status": "pass"
+  },
+  "tinycc-tests2/47_switch_return": {
+   "status": "pass"
+  },
+  "tinycc-tests2/48_nested_break": {
+   "status": "pass"
+  },
+  "tinycc-tests2/49_bracket_evaluation": {
+   "status": "pass"
+  },
+  "tinycc-tests2/50_logical_second_arg": {
+   "status": "pass"
+  },
+  "tinycc-tests2/51_static": {
+   "status": "pass"
+  },
+  "tinycc-tests2/52_unnamed_enum": {
+   "status": "pass"
+  },
+  "tinycc-tests2/54_goto": {
+   "status": "pass"
+  },
+  "tinycc-tests2/55_lshift_type": {
+   "status": "pass"
+  },
+  "tinycc-tests2/60_errors_and_warnings": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/61_integers": {
+   "status": "pass"
+  },
+  "tinycc-tests2/64_macro_nesting": {
+   "status": "pass"
+  },
+  "tinycc-tests2/67_macro_concat": {
+   "status": "pass"
+  },
+  "tinycc-tests2/70_floating_point_literals": {
+   "status": "pass"
+  },
+  "tinycc-tests2/71_macro_empty_arg": {
+   "status": "pass"
+  },
+  "tinycc-tests2/72_long_long_constant": {
+   "status": "pass"
+  },
+  "tinycc-tests2/73_arm64": {
+   "status": "pass"
+  },
+  "tinycc-tests2/75_array_in_struct_init": {
+   "status": "pass"
+  },
+  "tinycc-tests2/76_dollars_in_identifiers": {
+   "status": "pass"
+  },
+  "tinycc-tests2/77_push_pop_macro": {
+   "status": "pass"
+  },
+  "tinycc-tests2/78_vla_label": {
+   "status": "pass"
+  },
+  "tinycc-tests2/79_vla_continue": {
+   "status": "pass"
+  },
+  "tinycc-tests2/80_flexarray": {
+   "status": "pass"
+  },
+  "tinycc-tests2/81_types": {
+   "status": "pass"
+  },
+  "tinycc-tests2/82_attribs_position": {
+   "status": "pass"
+  },
+  "tinycc-tests2/83_utf8_in_identifiers": {
+   "status": "compile_error",
+   "detail": "83_utf8_in_identifiers.c:4:10: error: expected ';' after declaration before 'vre'"
+  },
+  "tinycc-tests2/84_hex-float": {
+   "status": "pass"
+  },
+  "tinycc-tests2/85_asm-outside-function": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/86_memory-model": {
+   "status": "pass"
+  },
+  "tinycc-tests2/87_dead_code": {
+   "status": "pass"
+  },
+  "tinycc-tests2/88_codeopt": {
+   "status": "pass"
+  },
+  "tinycc-tests2/89_nocode_wanted": {
+   "status": "pass"
+  },
+  "tinycc-tests2/90_struct-init": {
+   "status": "ref_fail",
+   "detail": "compile: tests/difftest/suites/tinycc-tests2/90_struct-init.c:264:14: error: cannot compile this GNU array range designator extension yet"
+  },
+  "tinycc-tests2/91_ptr_longlong_arith32": {
+   "status": "pass"
+  },
+  "tinycc-tests2/92_enum_bitfield": {
+   "status": "pass"
+  },
+  "tinycc-tests2/93_integer_promotion": {
+   "status": "pass"
+  },
+  "tinycc-tests2/94_generic": {
+   "status": "pass"
+  },
+  "tinycc-tests2/95_bitfields": {
+   "status": "pass"
+  },
+  "tinycc-tests2/95_bitfields_ms": {
+   "status": "wrong_output",
+   "detail": "line 58: expected 'bits in use : 00001F1F0000001F000003FF', got 'bits in use : 001F1F0000001F000003FF'"
+  },
+  "tinycc-tests2/96_nodata_wanted": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/97_utf8_string_literal": {
+   "status": "pass"
+  },
+  "tinycc-tests2/98_al_ax_extend": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
+  },
+  "tinycc-tests2/99_fastcall": {
+   "status": "ref_fail",
+   "detail": "link: Undefined symbols for architecture arm64:"
   }
  }
 }
