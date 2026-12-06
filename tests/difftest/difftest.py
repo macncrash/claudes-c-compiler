@@ -156,12 +156,18 @@ def discover(suite):
                     path = os.path.join(dirpath, f)
                     rel = os.path.relpath(path, root).replace(os.sep, "/")[:-2]
                     tests.append(Test(suite, rel, path))
+    elif suite == "tinycc-tests2":
+        d = os.path.join(SUITES_DIR, "tinycc-tests2")
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not f.endswith(".c") or "+" in f or "btdll" in f:
+                continue
+            tests.append(Test(suite, f[:-2], os.path.join(d, f)))
     else:
         raise SystemExit(f"unknown suite: {suite}")
     return tests
 
 
-SUITES = ["cases", "c-testsuite", "gcc-torture", "gcc-torture-ieee", "llvm-tests"]
+SUITES = ["cases", "c-testsuite", "gcc-torture", "gcc-torture-ieee", "llvm-tests", "tinycc-tests2"]
 
 
 # ---------------------------------------------------------------------------

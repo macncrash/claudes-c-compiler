@@ -8,6 +8,7 @@ mkdir -p suites
 C_TESTSUITE_REV=5c7275656d751de0e68b2d340a95b5681858ed07
 GCC_TAG=releases/gcc-14.2.0
 LLVM_TESTSUITE_REV=682520a73902f576534532f64525479596cf6ecf
+TINYCC_REV=79ba990875c3c316f8cd06672896063e38f40887
 
 if [ ! -d suites/c-testsuite ]; then
     git clone --quiet https://github.com/c-testsuite/c-testsuite suites/c-testsuite
@@ -54,6 +55,24 @@ if [ ! -d suites/llvm-tests ]; then
     find suites/llvm-tests -name "*.reference_output*" -delete
     find suites/llvm-tests -name "CMakeLists.txt" -delete
     find suites/llvm-tests -name "Makefile" -delete
+    rm -rf "$tmp"
+fi
+
+if [ ! -d suites/tinycc-tests2 ]; then
+    tmp=suites/.tinycc-sparse
+    rm -rf "$tmp"
+    git clone --quiet --filter=blob:none --no-checkout --sparse \
+        https://github.com/TinyCC/tinycc "$tmp"
+    git -C "$tmp" sparse-checkout set tests/tests2
+    git -C "$tmp" checkout --quiet "$TINYCC_REV"
+    mkdir -p suites/tinycc-tests2
+    for f in "$tmp"/tests/tests2/*.c "$tmp"/tests/tests2/*.h; do
+        [ -f "$f" ] || continue
+        case "$(basename "$f")" in
+            *+*|*btdll*) continue ;;
+        esac
+        cp "$f" suites/tinycc-tests2/
+    done
     rm -rf "$tmp"
 fi
 
