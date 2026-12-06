@@ -681,6 +681,8 @@ fn local_phases(lines: &mut [String], kinds: &mut [LineKind], skip: &[&str]) {
             changed2 |= pass!(reuse_constants(lines, kinds, n));
             changed2 |= pass!(zero_reg_into_select(lines, kinds, n));
             changed2 |= pass!(fold_neg_into_cneg(lines, kinds, n));
+            changed2 |= pass!(fold_inc_into_csinc(lines, kinds, n));
+            changed2 |= pass!(fuse_sub_cmp_into_subs(lines, kinds, n));
             changed2 |= pass!(drop_redundant_zero_extend(lines, kinds, n));
             changed2 |= pass!(drop_byte_mask_before_compare(lines, kinds, n));
             changed2 |= pass!(fold_mask_into_compare(lines, kinds, n));
@@ -4156,6 +4158,205 @@ fn fold_neg_into_cneg(lines: &mut [String], kinds: &mut [LineKind], n: usize) ->
         kinds[j] = classify_line(&lines[j]);
         kinds[i] = LineKind::Nop;
         changed = true;
+    }
+    changed
+}
+
+/// Fold conditional increments into `csinc` / `cinc`:
+/// - Pattern A: `add T, Y, #1; ...; csel D, T, X, cc` (or `csel D, X, T, cc`)
+///   with `T` dead after the select (or `D == T`) becomes `csinc D, X, Y, !cc`
+///   (or `cinc D, Y, cc` when `X == Y`), or `csinc D, X, Y, cc`.
+/// - Pattern B: `cset T, cc; ...; add D, N, T` (or `add D, T, N`) with `T`
+///   dead after the add (or `D == T`) and no flag write in between becomes
+///   `cinc D, N, cc`.
+fn fold_inc_into_csinc(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bool {
+    let mut changed = false;
+    let live = live_out_all(lines, kinds, n);
+    for i in 0..n {
+        if kinds[i] == LineKind::Nop {
+            continue;
+        }
+        let Some((mnem, ops)) = split_insn(&lines[i]) else { continue };
+        match mnem {
+            "add" => {
+                let p: Vec<&str> = ops.split(',').map(str::trim).collect();
+                let [t, y, imm] = p[..] else { continue };
+                if imm != "#1" {
+                    continue;
+                }
+                let (Some(tn), Some(yn)) = (gpr_operand(t), gpr_operand(y)) else { continue };
+                if tn == yn || t.as_bytes()[0] != y.as_bytes()[0] {
+                    continue;
+                }
+                let width = t.as_bytes()[0];
+                let mut j = i + 1;
+                let mut skipped = 0;
+                while j < n && skipped < 4 {
+                    if kinds[j] == LineKind::Nop {
+                        j += 1;
+                        continue;
+                    }
+                    let info = line_info(&lines[j], kinds[j], &|_| None);
+                    if info.uses & (1 << tn) != 0 || !matches!(info.flow, Flow::Next)
+                        || matches!(kinds[j], LineKind::Label | LineKind::Call)
+                    {
+                        break;
+                    }
+                    if info.defs & ((1 << tn) | (1 << yn)) != 0 {
+                        j = n;
+                        break;
+                    }
+                    skipped += 1;
+                    j += 1;
+                }
+                if j >= n || skipped >= 4 {
+                    continue;
+                }
+                let Some(("csel", sops)) = split_insn(&lines[j]) else { continue };
+                let sp: Vec<&str> = sops.split(',').map(str::trim).collect();
+                let [d, a, b, cond] = sp[..] else { continue };
+                if d.as_bytes()[0] != width || a.as_bytes()[0] != width || b.as_bytes()[0] != width
+                    || a == "sp" || b == "sp" || d == "sp"
+                    || (live[j] & (1 << tn) != 0 && gpr_operand(d) != Some(tn))
+                {
+                    continue;
+                }
+                let new_line = match (gpr_operand(a) == Some(tn), gpr_operand(b) == Some(tn)) {
+                    (true, false) => {
+                        let Some(inv) = invert_condition(cond) else { continue };
+                        if b == y {
+                            format!("    cinc {}, {}, {}", d, y, cond)
+                        } else {
+                            format!("    csinc {}, {}, {}, {}", d, b, y, inv)
+                        }
+                    }
+                    (false, true) => {
+                        format!("    csinc {}, {}, {}, {}", d, a, y, cond)
+                    }
+                    _ => continue,
+                };
+                lines[j] = new_line;
+                kinds[j] = classify_line(&lines[j]);
+                kinds[i] = LineKind::Nop;
+                changed = true;
+            }
+            "cset" => {
+                let p: Vec<&str> = ops.split(',').map(str::trim).collect();
+                let [t, cond] = p[..] else { continue };
+                let Some(tn) = gpr_operand(t) else { continue };
+                if invert_condition(cond).is_none() {
+                    continue;
+                }
+                let mut j = i + 1;
+                let mut skipped = 0;
+                while j < n && skipped < 4 {
+                    if kinds[j] == LineKind::Nop {
+                        j += 1;
+                        continue;
+                    }
+                    let info = line_info(&lines[j], kinds[j], &|_| None);
+                    let m = split_insn(&lines[j]).map_or("", |(m, _)| m);
+                    if info.uses & (1 << tn) != 0 || !matches!(info.flow, Flow::Next)
+                        || matches!(kinds[j], LineKind::Label | LineKind::Call)
+                    {
+                        break;
+                    }
+                    if info.defs & (1 << tn) != 0 || sets_flags(m) {
+                        j = n;
+                        break;
+                    }
+                    skipped += 1;
+                    j += 1;
+                }
+                if j >= n || skipped >= 4 {
+                    continue;
+                }
+                let Some(("add", aops)) = split_insn(&lines[j]) else { continue };
+                let ap: Vec<&str> = aops.split(',').map(str::trim).collect();
+                let [d, x, y] = ap[..] else { continue };
+                let Some(dn) = gpr_operand(d) else { continue };
+                let width = d.as_bytes()[0];
+                if x.as_bytes()[0] != width || y.as_bytes()[0] != width {
+                    continue;
+                }
+                if live[j] & (1 << tn) != 0 && dn != tn {
+                    continue;
+                }
+                let other = match (gpr_operand(x), gpr_operand(y)) {
+                    (Some(xn), Some(yn)) if xn == tn && yn != tn => y,
+                    (Some(xn), Some(yn)) if yn == tn && xn != tn => x,
+                    _ => continue,
+                };
+                lines[j] = format!("    cinc {}, {}, {}", d, other, cond);
+                kinds[j] = classify_line(&lines[j]);
+                kinds[i] = LineKind::Nop;
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+/// `sub T, A, B; ...; cmp A, B` (straight-line, up to 4 intervening instructions
+/// that neither touch flags nor modify A/B, with T distinct from A and B)
+/// becomes `subs T, A, B`, dropping the redundant `cmp`: zlib `slide_hash`'s
+/// `m >= w ? m - w : 0` and saturating subtracts.
+fn fuse_sub_cmp_into_subs(lines: &mut [String], kinds: &mut [LineKind], n: usize) -> bool {
+    let mut changed = false;
+    for i in 0..n {
+        if kinds[i] == LineKind::Nop {
+            continue;
+        }
+        let Some(("sub", ops)) = split_insn(&lines[i]) else { continue };
+        let p: Vec<&str> = ops.split(',').map(str::trim).collect();
+        let [t, a, b] = p[..] else { continue };
+        let (Some(tn), Some(an)) = (gpr_operand(t), gpr_operand(a)) else { continue };
+        let width = a.as_bytes()[0];
+        if t.as_bytes()[0] != width || tn == an {
+            continue;
+        }
+        let b_reg = if b.starts_with('#') {
+            None
+        } else {
+            let Some(bn) = gpr_operand(b) else { continue };
+            if b.as_bytes()[0] != width || tn == bn {
+                continue;
+            }
+            Some(bn)
+        };
+        let ab_mask: RegSet = (1 << an) | b_reg.map_or(0, |r| 1 << r);
+        let mut j = i + 1;
+        let mut skipped = 0;
+        let mut found = None;
+        while j < n && skipped < 5 {
+            if kinds[j] == LineKind::Nop {
+                j += 1;
+                continue;
+            }
+            if let Some(("cmp", cops)) = split_insn(&lines[j]) {
+                let cp: Vec<&str> = cops.split(',').map(str::trim).collect();
+                if cp.len() == 2 && cp[0] == a && cp[1] == b {
+                    found = Some(j);
+                    break;
+                }
+            }
+            let info = line_info(&lines[j], kinds[j], &|_| None);
+            let m = split_insn(&lines[j]).map_or("", |(m, _)| m);
+            if !matches!(info.flow, Flow::Next) || matches!(kinds[j], LineKind::Label | LineKind::Call)
+                || sets_flags(m) || reads_flags(m) || (info.defs & ab_mask) != 0
+            {
+                break;
+            }
+            skipped += 1;
+            j += 1;
+        }
+        if let Some(cmp_idx) = found {
+            lines[i] = format!("    subs {}, {}, {}", t, a, b);
+            kinds[i] = classify_line(&lines[i]);
+            kinds[cmp_idx] = LineKind::Nop;
+            changed = true;
+        }
     }
     changed
 }

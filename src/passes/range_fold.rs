@@ -33,9 +33,10 @@ const MAX_DOM_STEPS: usize = 64;
 
 pub(crate) fn range_fold_function(func: &mut IrFunction) -> usize {
     let threaded = thread_decided_tests(func);
-    let folds = {
+    let (folds, term_folds) = {
         let mut ranges = Ranges::new(func);
         let mut folds = Vec::new();
+        let mut term_folds = Vec::new();
         for (b, block) in func.blocks.iter().enumerate() {
             if ranges.cfg.idom[b] == usize::MAX {
                 continue;
@@ -52,8 +53,35 @@ pub(crate) fn range_fold_function(func: &mut IrFunction) -> usize {
                     }
                 }
             }
+            if let Terminator::CondBranch { cond: Operand::Value(c), true_label, false_label } = &block.terminator {
+                if true_label != false_label {
+                    let decided = if let Some(r) = ranges.value(*c, b, MAX_DEPTH) {
+                        if r.lo == 0 && r.hi == 0 {
+                            Some(false)
+                        } else if r.lo > 0 || r.hi < 0 {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let decided = decided.or_else(|| {
+                        let root = ranges.strip_copy(*c);
+                        if let Some(Instruction::Cmp { op, lhs, rhs, ty, .. }) = ranges.def(root) {
+                            let (op, lhs, rhs, ty) = (*op, *lhs, *rhs, *ty);
+                            ranges.decide(op, &lhs, &rhs, ty, b)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(taken) = decided {
+                        term_folds.push((b, taken));
+                    }
+                }
+            }
         }
-        folds
+        (folds, term_folds)
     };
     for &(b, i, fold) in &folds {
         let inst = &mut func.blocks[b].instructions[i];
@@ -70,7 +98,14 @@ pub(crate) fn range_fold_function(func: &mut IrFunction) -> usize {
             }
         }
     }
-    folds.len() + threaded
+    // Replace the branch condition with a constant and leave CFG edge removal
+    // + phi incoming-entry cleanup to cfg_simplify::fold_constant_cond_branches.
+    for &(b, taken) in &term_folds {
+        if let Terminator::CondBranch { cond, .. } = &mut func.blocks[b].terminator {
+            *cond = Operand::Const(IrConst::I32(taken as i32));
+        }
+    }
+    folds.len() + term_folds.len() + threaded
 }
 
 /// Whether each `(operand, block)` is never negative there, read at `ty`
@@ -500,6 +535,29 @@ fn implied(k: IrCmpOp, q: IrCmpOp) -> Option<bool> {
     }
 }
 
+/// Four mutually exclusive, collectively exhaustive IEEE-754 float comparison
+/// outcomes between two floats `x` and `y`.
+const FP_LT: u8 = 0b0001;
+const FP_EQ: u8 = 0b0010;
+const FP_GT: u8 = 0b0100;
+const FP_UO: u8 = 0b1000;
+const FP_ALL: u8 = FP_LT | FP_EQ | FP_GT | FP_UO;
+
+fn float_cmp_mask(op: IrCmpOp) -> u8 {
+    match op {
+        IrCmpOp::Eq => FP_EQ,
+        IrCmpOp::Ne => FP_LT | FP_GT | FP_UO,
+        IrCmpOp::Slt | IrCmpOp::Ult => FP_LT,
+        IrCmpOp::Sle | IrCmpOp::Ule => FP_LT | FP_EQ,
+        IrCmpOp::Sgt | IrCmpOp::Ugt => FP_GT,
+        IrCmpOp::Sge | IrCmpOp::Uge => FP_GT | FP_EQ,
+    }
+}
+
+fn swap_fp_mask(m: u8) -> u8 {
+    (m & (FP_EQ | FP_UO)) | ((m & FP_LT) << 2) | ((m & FP_GT) >> 2)
+}
+
 fn const_interp(c: &IrConst) -> Option<(i128, Interp)> {
     let (x, ty) = match *c {
         IrConst::I8(x) => (x as i128, IrType::I8),
@@ -557,6 +615,9 @@ impl<'a> Ranges<'a> {
 
     /// Decide `lhs op rhs` in block `b`.
     fn decide(&mut self, op: IrCmpOp, lhs: &Operand, rhs: &Operand, ty: IrType, b: usize) -> Option<bool> {
+        if ty.is_float() {
+            return self.decide_float(op, lhs, rhs, ty, b);
+        }
         let it = cmp_interp(op, ty)?;
         let a = self.operand(lhs, b, it, MAX_DEPTH);
         let c = self.operand(rhs, b, it, MAX_DEPTH);
@@ -599,6 +660,192 @@ impl<'a> Ranges<'a> {
         };
         let r = self.operand(x, b, cmp_interp(op, ty)?, MAX_DEPTH)?;
         (r.lo >= 0).then_some(new_op)
+    }
+
+    fn strip_copy(&self, mut v: Value) -> Value {
+        for _ in 0..8 {
+            match self.def(v) {
+                Some(Instruction::Copy { src: Operand::Value(s), .. }) => v = *s,
+                _ => break,
+            }
+        }
+        v
+    }
+
+    /// Decide IEEE-754 float comparison `lhs op rhs` in block `b` using a 4-bit
+    /// `(LT, EQ, GT, UO)` relation mask narrowed by dominating branch conditions.
+    fn decide_float(&self, op: IrCmpOp, lhs: &Operand, rhs: &Operand, ty: IrType, b: usize) -> Option<bool> {
+        if !matches!(ty, IrType::F32 | IrType::F64) {
+            return None;
+        }
+        let is_nan = |o: &Operand| match o {
+            Operand::Const(IrConst::F32(f)) => f.is_nan(),
+            Operand::Const(IrConst::F64(f)) => f.is_nan(),
+            _ => false,
+        };
+        if is_nan(lhs) || is_nan(rhs) {
+            return Some(op == IrCmpOp::Ne);
+        }
+        let (Operand::Value(x), Operand::Value(y)) = (lhs, rhs) else {
+            return None;
+        };
+        let (x, y) = (self.strip_copy(*x), self.strip_copy(*y));
+        let mut possible = if x == y { FP_EQ | FP_UO } else { FP_ALL };
+        let mut x_not_nan = false;
+        let mut y_not_nan = false;
+        let mut x_is_nan = false;
+        let mut y_is_nan = false;
+
+        let mut cur = b;
+        for _ in 0..MAX_DOM_STEPS {
+            let up = self.cfg.idom[cur];
+            if up == usize::MAX || up == cur {
+                break;
+            }
+            if let &[p] = self.cfg.preds.row(cur) {
+                if let Terminator::CondBranch { cond: Operand::Value(c), true_label, false_label }
+                    = &self.func.blocks[p as usize].terminator
+                {
+                    if true_label != false_label {
+                        let taken = self.labels.get(true_label) == Some(&cur);
+                        self.collect_float_facts(
+                            *c, taken, x, y, ty, 4,
+                            &mut possible, &mut x_not_nan, &mut y_not_nan,
+                            &mut x_is_nan, &mut y_is_nan,
+                        );
+                    }
+                }
+            }
+            cur = up;
+        }
+
+        if x_is_nan || y_is_nan {
+            possible &= FP_UO;
+        }
+        if x_not_nan && y_not_nan {
+            possible &= !FP_UO;
+        }
+        if possible == 0 {
+            return None;
+        }
+        let query = float_cmp_mask(op);
+        if (possible & query) == 0 {
+            Some(false)
+        } else if (possible & !query) == 0 {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_float_facts(
+        &self,
+        c: Value,
+        truth: bool,
+        x: Value,
+        y: Value,
+        ty: IrType,
+        depth: u32,
+        possible: &mut u8,
+        x_not_nan: &mut bool,
+        y_not_nan: &mut bool,
+        x_is_nan: &mut bool,
+        y_is_nan: &mut bool,
+    ) {
+        let Some(inst) = self.def(c) else { return };
+        let is_const = |o: &Operand, nonzero: bool| matches!(o, Operand::Const(k) if k.is_nonzero() == nonzero
+                                                                                  && const_interp(k).is_some());
+        match inst {
+            Instruction::Copy { src: Operand::Value(s), .. } if depth > 0 => {
+                self.collect_float_facts(
+                    *s, truth, x, y, ty, depth - 1,
+                    possible, x_not_nan, y_not_nan, x_is_nan, y_is_nan,
+                );
+            }
+            Instruction::Cmp { op, lhs, rhs, ty: kt, .. } if *kt == ty => {
+                let (Operand::Value(l), Operand::Value(r)) = (lhs, rhs) else { return };
+                let (l, r) = (self.strip_copy(*l), self.strip_copy(*r));
+                let mut m = float_cmp_mask(*op);
+                if !truth {
+                    m = (!m) & FP_ALL;
+                }
+                if l == r {
+                    if (m & FP_UO) == 0 {
+                        if l == x { *x_not_nan = true; }
+                        if l == y { *y_not_nan = true; }
+                    }
+                    if (m & FP_EQ) == 0 {
+                        if l == x { *x_is_nan = true; }
+                        if l == y { *y_is_nan = true; }
+                    }
+                    if l == x && r == y {
+                        *possible &= m;
+                    }
+                } else {
+                    if (m & FP_UO) == 0 {
+                        if l == x || r == x { *x_not_nan = true; }
+                        if l == y || r == y { *y_not_nan = true; }
+                    }
+                    if (l, r) == (x, y) {
+                        *possible &= m;
+                    } else if (l, r) == (y, x) {
+                        *possible &= swap_fp_mask(m);
+                    }
+                }
+            }
+            // Logical negation / boolean normalization: `(v == 0)` flips truth, `(v != 0)` preserves it.
+            Instruction::Cmp { op: IrCmpOp::Eq | IrCmpOp::Ne, lhs, rhs, ty: kt, .. }
+                if depth > 0 && kt.is_integer() =>
+            {
+                let inner = match (lhs, rhs) {
+                    (Operand::Value(v), Operand::Const(k)) | (Operand::Const(k), Operand::Value(v))
+                        if k.is_zero() => Some(*v),
+                    _ => None,
+                };
+                if let Some(v) = inner {
+                    let next_truth = if matches!(inst, Instruction::Cmp { op: IrCmpOp::Eq, .. }) { !truth } else { truth };
+                    self.collect_float_facts(
+                        v, next_truth, x, y, ty, depth - 1,
+                        possible, x_not_nan, y_not_nan, x_is_nan, y_is_nan,
+                    );
+                }
+            }
+            Instruction::Select { cond, true_val, false_val, .. }
+                if depth > 0 && ((truth && is_const(false_val, false)) || (!truth && is_const(true_val, true))) =>
+            {
+                let other = if truth { true_val } else { false_val };
+                for o in [cond, other] {
+                    if let Operand::Value(v) = o {
+                        self.collect_float_facts(
+                            *v, truth, x, y, ty, depth - 1,
+                            possible, x_not_nan, y_not_nan, x_is_nan, y_is_nan,
+                        );
+                    }
+                }
+            }
+            Instruction::BinOp { op: IrBinOp::And, lhs, rhs, .. } if depth > 0 && truth => {
+                for o in [lhs, rhs] {
+                    if let Operand::Value(v) = o {
+                        self.collect_float_facts(
+                            *v, truth, x, y, ty, depth - 1,
+                            possible, x_not_nan, y_not_nan, x_is_nan, y_is_nan,
+                        );
+                    }
+                }
+            }
+            Instruction::BinOp { op: IrBinOp::Or, lhs, rhs, .. } if depth > 0 && !truth => {
+                for o in [lhs, rhs] {
+                    if let Operand::Value(v) = o {
+                        self.collect_float_facts(
+                            *v, truth, x, y, ty, depth - 1,
+                            possible, x_not_nan, y_not_nan, x_is_nan, y_is_nan,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `x op y` decided by a dominating branch on a comparison of the same
@@ -750,6 +997,12 @@ impl<'a> Ranges<'a> {
     /// The facts about `v` in `c != 0` (`truth`) or `c == 0`: a comparison
     /// of `v` with a constant, or several under `&&` (true) or `||` (false).
     fn facts_of(&self, c: Value, truth: bool, v: Value, depth: u32, out: &mut Vec<(IrCmpOp, Interp, i128)>) {
+        if self.same_bits(c, v) {
+            if let Some(own) = self.interp(v, MAX_DEPTH) {
+                out.push((if truth { IrCmpOp::Ne } else { IrCmpOp::Eq }, own, 0));
+                return;
+            }
+        }
         let Some(inst) = self.def(c) else { return };
         let is_const = |o: &Operand, nonzero: bool| matches!(o, Operand::Const(k) if k.is_nonzero() == nonzero
                                                                                   && const_interp(k).is_some());

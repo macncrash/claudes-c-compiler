@@ -4,7 +4,10 @@
 //! replacing the instruction with the computed constant. This eliminates
 //! redundant computation and enables further optimizations (DCE, etc.).
 
+use crate::common::fx_hash::{FxHashMap, FxHashSet};
+use crate::common::types::{AddressSpace, IrType};
 use crate::ir::reexports::{
+    GlobalInit,
     Instruction,
     IrBinOp,
     IrCmpOp,
@@ -15,7 +18,6 @@ use crate::ir::reexports::{
     Operand,
     Value,
 };
-use crate::common::types::IrType;
 
 /// Run constant folding on the entire module.
 /// Returns the number of instructions folded.
@@ -55,6 +57,154 @@ pub fn resolve_remaining_is_constant(module: &mut IrModule) {
             }
         }
     }
+}
+
+/// Replace non-volatile scalar loads from immutable `const` globals with their
+/// constant initializers.
+///
+/// Under C11 6.7.3p6, modifying an object defined with a `const`-qualified type
+/// is undefined behavior, so a non-extern, non-weak, non-common, non-TLS `const`
+/// scalar global without a custom section always yields its initializer on a
+/// matching-type load. Defensive checks also skip any global referenced by
+/// inline/toplevel assembly, symbol aliases, or direct stores in this module.
+pub fn fold_const_global_loads(module: &mut IrModule) -> usize {
+    let mut const_globals: FxHashMap<String, (IrType, IrConst)> = FxHashMap::default();
+    for g in &module.globals {
+        if !g.is_const || g.is_extern || g.is_weak || g.is_common || g.is_thread_local
+            || g.section.is_some() || g.size != g.ty.size()
+        {
+            continue;
+        }
+        let konst = match &g.init {
+            GlobalInit::Zero => match g.ty {
+                IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16
+                | IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64
+                | IrType::F32 | IrType::F64 => Some(IrConst::zero(g.ty)),
+                _ => None,
+            },
+            GlobalInit::Scalar(c) => match g.ty {
+                IrType::F32 => match *c {
+                    IrConst::F32(f) => Some(IrConst::F32(f)),
+                    _ => None,
+                },
+                IrType::F64 => match *c {
+                    IrConst::F64(f) => Some(IrConst::F64(f)),
+                    _ => None,
+                },
+                IrType::I8 | IrType::U8 | IrType::I16 | IrType::U16
+                | IrType::I32 | IrType::U32 | IrType::I64 | IrType::U64 => {
+                    c.to_i64().map(|v| IrConst::from_i64(v, g.ty))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(k) = konst {
+            const_globals.insert(g.name.clone(), (g.ty, k));
+        }
+    }
+    if const_globals.is_empty() {
+        return 0;
+    }
+
+    let mut excluded: FxHashSet<String> = FxHashSet::default();
+    for (alias, target, _) in &module.aliases {
+        excluded.insert(alias.clone());
+        excluded.insert(target.clone());
+    }
+    for (name, is_weak, _) in &module.symbol_attrs {
+        if *is_weak {
+            excluded.insert(name.clone());
+        }
+    }
+    for asm in &module.toplevel_asm {
+        for name in const_globals.keys() {
+            if asm.contains(name.as_str()) {
+                excluded.insert(name.clone());
+            }
+        }
+    }
+    for func in &module.functions {
+        if func.is_declaration || func.blocks.is_empty() {
+            continue;
+        }
+        let mut addr_of: FxHashMap<u32, String> = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                match inst {
+                    Instruction::GlobalAddr { dest, name } if const_globals.contains_key(name) => {
+                        addr_of.insert(dest.0, name.clone());
+                    }
+                    Instruction::Copy { dest, src: Operand::Value(src) } => {
+                        if let Some(name) = addr_of.get(&src.0).cloned() {
+                            addr_of.insert(dest.0, name);
+                        }
+                    }
+                    Instruction::InlineAsm { template, .. } => {
+                        for name in const_globals.keys() {
+                            if template.contains(name.as_str()) {
+                                excluded.insert(name.clone());
+                            }
+                        }
+                    }
+                    Instruction::Store { ptr, .. } => {
+                        if let Some(name) = addr_of.get(&ptr.0) {
+                            excluded.insert(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    const_globals.retain(|name, _| !excluded.contains(name));
+    if const_globals.is_empty() {
+        return 0;
+    }
+
+    let mut folded = 0;
+    for func in &mut module.functions {
+        if func.is_declaration || func.blocks.is_empty() {
+            continue;
+        }
+        let mut addr_of: FxHashMap<u32, (IrType, IrConst)> = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                match inst {
+                    Instruction::GlobalAddr { dest, name } => {
+                        if let Some(&entry) = const_globals.get(name) {
+                            addr_of.insert(dest.0, entry);
+                        }
+                    }
+                    Instruction::Copy { dest, src: Operand::Value(src) } => {
+                        if let Some(&entry) = addr_of.get(&src.0) {
+                            addr_of.insert(dest.0, entry);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if addr_of.is_empty() {
+            continue;
+        }
+        for block in &mut func.blocks {
+            for inst in &mut block.instructions {
+                if let Instruction::Load { dest, ptr, ty, volatile: false, seg_override: AddressSpace::Default, .. } = inst {
+                    if let Some(&(g_ty, konst)) = addr_of.get(&ptr.0) {
+                        if *ty == g_ty {
+                            *inst = Instruction::Copy {
+                                dest: *dest,
+                                src: Operand::Const(konst),
+                            };
+                            folded += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    folded
 }
 
 /// Fold constants within a single function.
@@ -280,17 +430,27 @@ fn try_fold_with_map(inst: &Instruction, const_map: &[Option<ConstMapEntry>]) ->
             if ty.is_float() {
                 // For F128 (long double), use full x87 precision comparison
                 if *ty == IrType::F128 {
-                    let lc = resolve_const(lhs, const_map)?;
-                    let rc = resolve_const(rhs, const_map)?;
-                    let result = fold_f128_cmp(*op, &lc, &rc);
+                    let lc = resolve_const(lhs, const_map);
+                    let rc = resolve_const(rhs, const_map);
+                    let result = match (lc, rc) {
+                        (Some(lc), Some(rc)) => fold_f128_cmp(*op, &lc, &rc),
+                        (Some(c), None) | (None, Some(c)) if c.to_f64().is_some_and(f64::is_nan) => {
+                            *op == IrCmpOp::Ne
+                        }
+                        _ => return None,
+                    };
                     return Some(Instruction::Copy {
                         dest: *dest,
                         src: Operand::Const(IrConst::I32(result as i32)),
                     });
                 }
-                let l = as_f64_const_mapped(lhs, const_map)?;
-                let r = as_f64_const_mapped(rhs, const_map)?;
-                let result = op.eval_f64(l, r);
+                let l_opt = as_f64_const_mapped(lhs, const_map);
+                let r_opt = as_f64_const_mapped(rhs, const_map);
+                let result = match (l_opt, r_opt) {
+                    (Some(l), Some(r)) => op.eval_f64(l, r),
+                    (Some(c), None) | (None, Some(c)) if c.is_nan() => *op == IrCmpOp::Ne,
+                    _ => return None,
+                };
                 return Some(Instruction::Copy {
                     dest: *dest,
                     src: Operand::Const(IrConst::I32(result as i32)),

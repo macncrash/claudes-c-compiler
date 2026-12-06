@@ -426,6 +426,9 @@ pub(crate) fn run_passes(module: &mut IrModule, _opt_level: u32, target: crate::
         }
     }
     constant_fold::resolve_remaining_is_constant(module);
+    if !disabled.contains("constfold") {
+        constant_fold::fold_const_global_loads(module);
+    }
 
     let iterations = 3;
     let num_funcs = module.functions.len();
