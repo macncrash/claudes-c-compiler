@@ -756,7 +756,7 @@ fn walk_init_list(
         };
         match &item.init {
             Initializer::List(sub) if plan.is_nested_list => {
-                if flat || plan.path.len() >= 2 {
+                if flat || global_mode || plan.path.len() >= 2 {
                     match walk_init_list(ctx, sub, &last.obj, true, global_mode) {
                         Some(leaves) => {
                             if global_mode {
