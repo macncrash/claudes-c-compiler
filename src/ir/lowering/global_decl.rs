@@ -180,9 +180,50 @@ impl Lowerer {
         false
     }
 
+    /// Whether the `__asm__("label")` on a file-scope variable declarator is
+    /// a linker symbol name rather than a register (`register long sp
+    /// __asm__("sp")`).
+    ///
+    /// The parser does not record the `register` storage class, so this goes
+    /// by what a global register variable cannot be: declared `extern`, or
+    /// initialized. A plain tentative definition with a label (`int v
+    /// __asm__("sym");`) is still taken for a register variable.
+    // TODO: record `register` in the Declaration flags and test that instead.
+    pub(super) fn is_asm_label_alias(decl: &Declaration, declarator: &InitDeclarator) -> bool {
+        declarator.attrs.asm_register.is_some()
+            && (decl.is_extern() || decl.is_static() || decl.is_thread_local() || declarator.init.is_some())
+    }
+
+    /// Give file-scope variables declared with `__asm__("label")` their
+    /// linker symbol on their own definition and symbol attributes once
+    /// lowering is done. References in code and global initializers are
+    /// resolved at the file-scope reference sites (avoiding double-renaming
+    /// of function labels or block-scope `extern ... __asm__` bindings).
+    pub(super) fn apply_var_asm_labels(&mut self) {
+        if self.var_asm_label_map.is_empty() {
+            return;
+        }
+        let map = &self.var_asm_label_map;
+        for global in &mut self.module.globals {
+            if let Some(label) = map.get(global.name.as_str()) {
+                global.name = label.clone();
+            }
+        }
+        for attr in &mut self.module.symbol_attrs {
+            if let Some(label) = map.get(attr.0.as_str()) {
+                attr.0 = label.clone();
+            }
+        }
+    }
+
     /// Handle global register variable. Returns true if handled (caller should continue).
     fn try_lower_register_global(&mut self, decl: &Declaration, declarator: &InitDeclarator) -> bool {
         let Some(ref reg_name) = declarator.attrs.asm_register else { return false };
+        // `extern int v __asm__("sym");` names a symbol, not a register: it
+        // is an ordinary global, referenced as `sym` (see var_asm_label_map).
+        if Self::is_asm_label_alias(decl, declarator) {
+            return false;
+        }
         let mut da = self.analyze_declaration(&decl.type_spec, &declarator.derived);
         let elem_size = da.c_type.as_ref().map_or(0, |ct| ct.size());
         if let Some(vs) = decl.resolve_vector_size(elem_size) {

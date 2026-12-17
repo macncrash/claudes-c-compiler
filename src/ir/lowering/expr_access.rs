@@ -638,10 +638,16 @@ impl Lowerer {
             }
             return Operand::Value(vla_val);
         }
-        // Check for sizeof(type) where type is or contains VLA dimensions
-        if let SizeofArg::Type(ts) = arg {
-            if let Some(vla_val) = self.compute_vla_sizeof_for_type(ts) {
-                return Operand::Value(vla_val);
+        // Register any enum constants defined in sizeof(type) or sizeof(expr).
+        match arg {
+            SizeofArg::Type(ts) => {
+                self.collect_expr_type_enums_scoped(ts);
+                if let Some(vla_val) = self.compute_vla_sizeof_for_type(ts) {
+                    return Operand::Value(vla_val);
+                }
+            }
+            SizeofArg::Expr(expr) => {
+                self.collect_expr_enums_scoped(expr);
             }
         }
         let size = match arg {

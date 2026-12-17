@@ -11,7 +11,8 @@ use crate::frontend::parser::ast::{
     Initializer,
     InitializerItem,
 };
-use crate::common::types::{CType, StructLayout, StructLayoutProvider, RcLayout};
+use crate::common::source::Span;
+use crate::common::types::{CType, StructFieldLayout, StructLayout, StructLayoutProvider, RcLayout};
 use crate::common::fx_hash::FxHashMap;
 
 /// Extract the field name from the first designator of an initializer item.
@@ -291,4 +292,502 @@ pub(super) fn resolve_anonymous_member(
         anon_offset,
         sub_item,
     })
+}
+
+// =============================================================================
+// Explicit designator chains
+// =============================================================================
+//
+// C11 6.7.9p17: after a designator the "current object" is the subobject
+// that follows the designated one, so in
+//
+//     struct S { struct { int a, b; } x[3]; };
+//     struct S g[] = { [1].x[0].b = 5, 6, 7 };
+//
+// 6 and 7 initialize g[1].x[1].a and g[1].x[1].b. The initializer lowering
+// handles an item whose position is spelled out by its own designators, but
+// not an undesignated item that continues from inside a nested chain. The
+// functions below walk an initializer list against the type it initializes,
+// tracking the current object, and rewrite such a list so that every item
+// carries the full chain of the object it initializes:
+//
+//     { [1].x[0].b = 5, [1].x[1].a = 6, [1].x[1].b = 7 }
+//
+// The rewritten list goes to the unchanged lowering and to the code that
+// infers the length of an unsized array. A list without the pattern is left
+// alone (`explicit_designator_chains` returns None).
+
+/// What the walk needs from the compiler stage that uses it (sema or the
+/// lowerer).
+pub(crate) trait InitChainCtx {
+    /// The layout of the struct or union with this key.
+    fn record_layout(&self, key: &str) -> Option<RcLayout>;
+    /// The value of an array designator's index expression.
+    fn designator_index(&self, expr: &Expr) -> Option<usize>;
+    /// The size of the struct or union value `expr` evaluates to, if it is
+    /// one: such an expression initializes a whole struct, not its first
+    /// member.
+    fn record_value_size(&self, expr: &Expr) -> Option<usize>;
+}
+
+/// The object an initializer list initializes: a type, or what a caller
+/// knows in place of one (a struct layout, an array of them).
+#[derive(Clone)]
+pub(crate) enum InitObject {
+    Type(CType),
+    Record(RcLayout),
+    Array(Box<InitObject>, Option<usize>),
+}
+
+enum InitShape {
+    Leaf,
+    Array(InitObject, Option<usize>),
+    Record(RcLayout),
+    /// A vector, a complex number, or a struct with no known layout: the
+    /// walk gives up and the list is left as written.
+    Unsupported,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitSel {
+    Index(usize),
+    Field(usize),
+}
+
+/// One step from an aggregate to a subobject. `name` is the field's name,
+/// empty for an array element and for an anonymous struct or union member.
+#[derive(Clone)]
+struct InitStep {
+    sel: InitSel,
+    name: String,
+    obj: InitObject,
+}
+
+fn init_shape(ctx: &dyn InitChainCtx, obj: &InitObject) -> InitShape {
+    match obj {
+        InitObject::Record(layout) => InitShape::Record(layout.clone()),
+        InitObject::Array(elem, n) => InitShape::Array((**elem).clone(), *n),
+        InitObject::Type(CType::Array(elem, n)) => InitShape::Array(InitObject::Type((**elem).clone()), *n),
+        InitObject::Type(CType::Struct(key) | CType::Union(key)) => match ctx.record_layout(key) {
+            Some(layout) => InitShape::Record(layout),
+            None => InitShape::Unsupported,
+        },
+        InitObject::Type(
+            CType::Vector(..) | CType::ComplexFloat | CType::ComplexDouble | CType::ComplexLongDouble
+            | CType::Function(_) | CType::Void,
+        ) => InitShape::Unsupported,
+        InitObject::Type(_) => InitShape::Leaf,
+    }
+}
+
+/// Whether an undesignated initializer can land on this field: not an
+/// unnamed bit-field, and not a flexible array member.
+fn is_positional_field(field: &StructFieldLayout) -> bool {
+    !(field.name.is_empty() && field.bit_width.is_some()) && !matches!(field.ty, CType::Array(_, None))
+}
+
+fn init_field_step(layout: &StructLayout, idx: usize) -> InitStep {
+    let field = &layout.fields[idx];
+    InitStep { sel: InitSel::Field(idx), name: field.name.clone(), obj: InitObject::Type(field.ty.clone()) }
+}
+
+/// The step to an aggregate's first subobject.
+fn first_init_step(shape: &InitShape) -> Option<InitStep> {
+    match shape {
+        InitShape::Array(_, Some(0)) => None,
+        InitShape::Array(elem, _) => Some(InitStep { sel: InitSel::Index(0), name: String::new(), obj: elem.clone() }),
+        InitShape::Record(layout) => {
+            let idx = layout.fields.iter().position(is_positional_field)?;
+            Some(init_field_step(layout, idx))
+        }
+        _ => None,
+    }
+}
+
+/// The path of the subobject after the one at `path`: the next element or
+/// member of the innermost aggregate that has one left. None when the
+/// initialized object is used up.
+fn next_init_object(ctx: &dyn InitChainCtx, root: &InitObject, mut path: Vec<InitStep>) -> Option<Vec<InitStep>> {
+    while let Some(last) = path.pop() {
+        let parent = init_shape(ctx, path.last().map_or(root, |step| &step.obj));
+        match (parent, last.sel) {
+            (InitShape::Array(elem, n), InitSel::Index(i)) => {
+                let has_next = match n {
+                    Some(n) => i + 1 < n,
+                    None => true,
+                };
+                if has_next {
+                    path.push(InitStep { sel: InitSel::Index(i + 1), name: String::new(), obj: elem });
+                    return Some(path);
+                }
+            }
+            (InitShape::Record(layout), InitSel::Field(idx)) => {
+                if !layout.is_union {
+                    let next = (idx + 1..layout.fields.len()).find(|&j| is_positional_field(&layout.fields[j]));
+                    if let Some(next) = next {
+                        path.push(init_field_step(&layout, next));
+                        return Some(path);
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Append the step(s) to the field `name` of `layout`, going through
+/// anonymous struct and union members when it is not a direct member.
+fn push_named_field(ctx: &dyn InitChainCtx, layout: &StructLayout, name: &str, path: &mut Vec<InitStep>, depth: usize) -> bool {
+    if let Some(idx) = layout.fields.iter().position(|f| !f.name.is_empty() && f.name == name) {
+        path.push(init_field_step(layout, idx));
+        return true;
+    }
+    if depth > 16 {
+        return false;
+    }
+    for (idx, field) in layout.fields.iter().enumerate() {
+        if !field.name.is_empty() || field.bit_width.is_some() {
+            continue;
+        }
+        let inner = match &field.ty {
+            CType::Struct(key) | CType::Union(key) => ctx.record_layout(key),
+            _ => None,
+        };
+        let Some(inner) = inner else { continue };
+        path.push(init_field_step(layout, idx));
+        if push_named_field(ctx, &inner, name, path, depth + 1) {
+            return true;
+        }
+        path.pop();
+    }
+    false
+}
+
+/// The path a designator list names, from `root`. None for a range
+/// designator, an index that is not constant or out of bounds, or a
+/// designator that does not fit the type.
+fn resolve_init_designators(ctx: &dyn InitChainCtx, root: &InitObject, designators: &[Designator]) -> Option<Vec<InitStep>> {
+    let mut path: Vec<InitStep> = Vec::with_capacity(designators.len());
+    for designator in designators {
+        let shape = init_shape(ctx, path.last().map_or(root, |step| &step.obj));
+        match (designator, shape) {
+            (Designator::Index(expr), InitShape::Array(elem, n)) => {
+                let i = ctx.designator_index(expr)?;
+                if n.is_some_and(|n| i >= n) {
+                    return None;
+                }
+                path.push(InitStep { sel: InitSel::Index(i), name: String::new(), obj: elem });
+            }
+            (Designator::Field(name), InitShape::Record(layout)) => {
+                if !push_named_field(ctx, &layout, name, &mut path, 0) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if path.is_empty() { None } else { Some(path) }
+}
+
+/// The designators that spell a path. Anonymous members are left out: a
+/// field designator finds its way through them.
+fn init_chain_designators(path: &[InitStep]) -> Vec<Designator> {
+    path.iter()
+        .filter_map(|step| match step.sel {
+            InitSel::Index(i) => Some(Designator::Index(Expr::IntLiteral(i as i64, Span::dummy()))),
+            InitSel::Field(_) if step.name.is_empty() => None,
+            InitSel::Field(_) => Some(Designator::Field(step.name.clone())),
+        })
+        .collect()
+}
+
+fn is_string_literal_expr(expr: &Expr) -> bool {
+    matches!(expr, Expr::StringLiteral(..) | Expr::WideStringLiteral(..) | Expr::Char16StringLiteral(..))
+}
+
+/// Whether `expr` initializes the whole aggregate of this shape, rather than
+/// its first member by brace elision: a string for an array of integers, a
+/// struct value for a struct of its size.
+fn expr_fills_init_shape(ctx: &dyn InitChainCtx, expr: &Expr, shape: &InitShape) -> bool {
+    match shape {
+        InitShape::Array(InitObject::Type(elem), _) => elem.is_integer() && is_string_literal_expr(expr),
+        InitShape::Record(layout) => ctx.record_value_size(expr) == Some(layout.size),
+        _ => false,
+    }
+}
+
+/// `{ "abc" }` for an array of integers: a string in braces, not a list of
+/// elements.
+fn is_braced_string_for(shape: &InitShape, sub: &[InitializerItem]) -> bool {
+    match (shape, sub) {
+        (InitShape::Array(InitObject::Type(elem), _), [only]) => {
+            elem.is_integer()
+                && only.designators.is_empty()
+                && matches!(&only.init, Initializer::Expr(expr) if is_string_literal_expr(expr))
+        }
+        _ => false,
+    }
+}
+
+/// Whether, somewhere in the list, an undesignated item follows a designated
+/// one. Only such a list can need `explicit_designator_chains`; this scan
+/// allocates nothing, so large tables pay nothing for the check.
+pub(crate) fn init_list_needs_chain_walk(items: &[InitializerItem]) -> bool {
+    let mut designated = false;
+    for item in items {
+        if item.designators.is_empty() {
+            if designated {
+                return true;
+            }
+        } else {
+            designated = true;
+        }
+        if let Initializer::List(sub) = &item.init {
+            if init_list_needs_chain_walk(sub) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Global-initializer variant of `init_list_needs_chain_walk`: also triggers
+/// when a deep designator (`len >= 2`) initializes a braced list (e.g.
+/// `[1].x[1] = { 8, 9 }`), which the legacy global struct-array path drops
+/// the inner index on.
+pub(crate) fn init_list_needs_global_chain_walk(items: &[InitializerItem]) -> bool {
+    let mut designated = false;
+    for item in items {
+        if item.designators.is_empty() {
+            if designated {
+                return true;
+            }
+        } else {
+            if item.designators.len() >= 2 && matches!(item.init, Initializer::List(_)) {
+                return true;
+            }
+            designated = true;
+        }
+        if let Initializer::List(sub) = &item.init {
+            if init_list_needs_global_chain_walk(sub) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Rewrite an initializer list for `root` so that items which continue
+/// after a nested designator carry explicit designator chains (see the
+/// section comment). Returns None when the list has no such item, here or in
+/// a nested list, or when the walk meets something it does not model (a
+/// range designator, a vector or complex member, more initializers than the
+/// object has room for): the caller then uses the list as written.
+pub(crate) fn explicit_designator_chains(
+    ctx: &dyn InitChainCtx,
+    items: &[InitializerItem],
+    root: &InitObject,
+) -> Option<Vec<InitializerItem>> {
+    if !init_list_needs_chain_walk(items) {
+        return None;
+    }
+    walk_init_list(ctx, items, root, false, false).map(|v| v.into_iter().map(|(_, it)| it).collect())
+}
+
+/// Global-initializer variant: also flattens deep-designated braced sublists
+/// and drops earlier constant-init items overridden by a later braced list
+/// (preserving C11 6.7.9p19 zero-reset on re-initialized subobjects/unions).
+pub(crate) fn explicit_global_designator_chains(
+    ctx: &dyn InitChainCtx,
+    items: &[InitializerItem],
+    root: &InitObject,
+) -> Option<Vec<InitializerItem>> {
+    if !init_list_needs_global_chain_walk(items) {
+        return None;
+    }
+    walk_init_list(ctx, items, root, false, true).map(|v| v.into_iter().map(|(_, it)| it).collect())
+}
+
+/// Whether `earlier` initializes a subobject inside `target` (or another
+/// member of a union shared on the path to `target`), so a later braced
+/// initializer for `target` overrides and resets `earlier` per C11 6.7.9p19.
+fn path_overridden_by(ctx: &dyn InitChainCtx, root: &InitObject, earlier: &[InitStep], target: &[InitStep]) -> bool {
+    let mut parent_obj = root;
+    for (idx, t_step) in target.iter().enumerate() {
+        let Some(e_step) = earlier.get(idx) else {
+            return false;
+        };
+        if e_step.sel != t_step.sel {
+            // Different member of the same union: initializing a new union
+            // member overrides all earlier initializers of that union.
+            return matches!(init_shape(ctx, parent_obj), InitShape::Record(ref l) if l.is_union);
+        }
+        parent_obj = &t_step.obj;
+    }
+    true
+}
+
+/// The walk behind `explicit_designator_chains`.
+///
+/// With `flat` unset the result is: the fully explicit list, if an
+/// undesignated item follows a designator that reached two or more levels
+/// deep; otherwise the list as written with nested lists replaced by their
+/// own rewrites, if any changed; otherwise None.
+///
+/// With `flat` set the result is always the explicit list, with nested lists
+/// of aggregates dissolved into their items. That is how a braced item deep
+/// in a chain (`[1].x[1] = { 8, 9 }`) is written out, as
+/// `[1].x[1].a = 8, [1].x[1].b = 9`.
+fn walk_init_list(
+    ctx: &dyn InitChainCtx,
+    items: &[InitializerItem],
+    root: &InitObject,
+    flat: bool,
+    global_mode: bool,
+) -> Option<Vec<(Vec<InitStep>, InitializerItem)>> {
+    struct Plan {
+        path: Vec<InitStep>,
+        /// The item's own designators already name `path`.
+        keep_designators: bool,
+        /// The item is a braced list for an aggregate (not a braced string).
+        is_nested_list: bool,
+        /// The item is a scalar in braces, `{ e }`.
+        is_braced_scalar: bool,
+        /// That list's rewrite, when it has one.
+        nested: Option<Vec<InitializerItem>>,
+    }
+
+    let mut cursor = first_init_step(&init_shape(ctx, root)).map(|step| vec![step]);
+    let mut plans: Vec<Plan> = Vec::with_capacity(items.len());
+    let mut explicit = flat;
+    let mut nested_changed = false;
+    let mut after_deep_designator = false;
+
+    for item in items {
+        let designated = !item.designators.is_empty();
+        let mut path = if designated {
+            let path = resolve_init_designators(ctx, root, &item.designators)?;
+            after_deep_designator = path.len() >= 2;
+            if global_mode && path.len() >= 2 && matches!(item.init, Initializer::List(_)) {
+                explicit = true;
+            }
+            path
+        } else {
+            explicit |= after_deep_designator;
+            cursor.take()?
+        };
+        let resolved_len = path.len();
+        let mut is_nested_list = false;
+        let mut is_braced_scalar = false;
+        let mut nested = None;
+        match &item.init {
+            Initializer::List(sub) => {
+                let obj = &path[resolved_len - 1].obj;
+                let shape = init_shape(ctx, obj);
+                match shape {
+                    InitShape::Unsupported => return None,
+                    InitShape::Leaf => {
+                        is_braced_scalar = matches!(
+                            sub.as_slice(),
+                            [only] if only.designators.is_empty() && matches!(only.init, Initializer::Expr(_))
+                        );
+                    }
+                    _ if is_braced_string_for(&shape, sub) => {}
+                    _ => {
+                        is_nested_list = true;
+                        if !flat {
+                            nested = walk_init_list(ctx, sub, obj, false, global_mode)
+                                .map(|v| v.into_iter().map(|(_, it)| it).collect());
+                            nested_changed |= nested.is_some();
+                        }
+                    }
+                }
+            }
+            Initializer::Expr(expr) => loop {
+                // Brace elision: an expression for an aggregate initializes
+                // its first scalar, unless it is a value for the whole of it.
+                let shape = init_shape(ctx, &path[path.len() - 1].obj);
+                match shape {
+                    InitShape::Leaf => break,
+                    InitShape::Unsupported => return None,
+                    _ => {
+                        if expr_fills_init_shape(ctx, expr, &shape) {
+                            break;
+                        }
+                        path.push(first_init_step(&shape)?);
+                    }
+                }
+            },
+        }
+        let keep_designators = designated && path.len() == resolved_len;
+        cursor = next_init_object(ctx, root, path.clone());
+        plans.push(Plan { path, keep_designators, is_nested_list, is_braced_scalar, nested });
+    }
+
+    if !explicit {
+        if !nested_changed {
+            return None;
+        }
+        return Some(
+            items.iter().zip(plans)
+                .map(|(item, plan)| {
+                    let it = InitializerItem {
+                        designators: item.designators.clone(),
+                        init: plan.nested.map_or_else(|| item.init.clone(), Initializer::List),
+                    };
+                    (plan.path, it)
+                })
+                .collect(),
+        );
+    }
+
+    let mut out: Vec<(Vec<InitStep>, InitializerItem)> = Vec::with_capacity(items.len());
+    for (item, plan) in items.iter().zip(plans) {
+        let last = &plan.path[plan.path.len() - 1];
+        let designators = if plan.keep_designators {
+            item.designators.clone()
+        } else {
+            // No designator can name an anonymous member itself.
+            if matches!(last.sel, InitSel::Field(_)) && last.name.is_empty() {
+                return None;
+            }
+            init_chain_designators(&plan.path)
+        };
+        match &item.init {
+            Initializer::List(sub) if plan.is_nested_list => {
+                if flat || plan.path.len() >= 2 {
+                    match walk_init_list(ctx, sub, &last.obj, true, global_mode) {
+                        Some(leaves) => {
+                            if global_mode {
+                                // C11 6.7.9p19: a later braced initializer for a
+                                // subobject (or union member) replaces and zero-resets
+                                // any earlier initializers for that subobject/union.
+                                out.retain(|(prev_path, _)| !path_overridden_by(ctx, root, prev_path, &plan.path));
+                            }
+                            for (leaf_path, leaf) in leaves {
+                                let mut full_path = plan.path.clone();
+                                full_path.extend(leaf_path);
+                                let mut chain = designators.clone();
+                                chain.extend(leaf.designators);
+                                out.push((full_path, InitializerItem { designators: chain, init: leaf.init }));
+                            }
+                            continue;
+                        }
+                        None if flat => return None,
+                        None => {}
+                    }
+                }
+                let init = plan.nested.map_or_else(|| item.init.clone(), Initializer::List);
+                out.push((plan.path, InitializerItem { designators, init }));
+            }
+            // Braces around a scalar are dropped whenever the list is rewritten:
+            // `[1].x[0].b = 5`, not `[1].x[0].b = { 5 }`.
+            Initializer::List(sub) if plan.is_braced_scalar => {
+                out.push((plan.path, InitializerItem { designators, init: sub[0].init.clone() }));
+            }
+            _ => out.push((plan.path, InitializerItem { designators, init: item.init.clone() })),
+        }
+    }
+    Some(out)
 }

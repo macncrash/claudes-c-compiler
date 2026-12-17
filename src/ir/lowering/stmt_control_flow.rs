@@ -12,7 +12,13 @@ use crate::common::types::{AddressSpace, AliasClass, IrType};
 
 impl Lowerer {
     pub(super) fn lower_if_stmt(&mut self, cond: &Expr, then_stmt: &Stmt, else_stmt: Option<&Stmt>) {
+        // C99 6.8.4p3: selection statements and each substatement have their own block scope.
+        self.push_type_scope();
+        self.collect_expr_enums_scoped(cond);
+        let prev_suppress = self.suppress_expr_enum_collection;
+        self.suppress_expr_enum_collection = true;
         let cond_val = self.lower_condition_expr(cond);
+        self.suppress_expr_enum_collection = prev_suppress;
         let then_label = self.fresh_label();
         let else_label = self.fresh_label();
         let end_label = self.fresh_label();
@@ -25,19 +31,26 @@ impl Lowerer {
         });
 
         self.start_block(then_label);
+        self.push_type_scope();
         self.lower_stmt(then_stmt);
+        self.pop_type_scope();
         self.terminate(Terminator::Branch(end_label));
 
         if let Some(else_stmt) = else_stmt {
             self.start_block(else_label);
+            self.push_type_scope();
             self.lower_stmt(else_stmt);
+            self.pop_type_scope();
             self.terminate(Terminator::Branch(end_label));
         }
 
         self.start_block(end_label);
+        self.pop_type_scope();
     }
 
     pub(super) fn lower_while_stmt(&mut self, cond: &Expr, body: &Stmt) {
+        // C99 6.8.5p5: iteration statements and their loop body have their own block scope.
+        self.push_type_scope();
         let cond_label = self.fresh_label();
         let body_label = self.fresh_label();
         let end_label = self.fresh_label();
@@ -49,7 +62,11 @@ impl Lowerer {
         self.terminate(Terminator::Branch(cond_label));
 
         self.start_block(cond_label);
+        self.collect_expr_enums_scoped(cond);
+        let prev_suppress = self.suppress_expr_enum_collection;
+        self.suppress_expr_enum_collection = true;
         let cond_val = self.lower_condition_expr(cond);
+        self.suppress_expr_enum_collection = prev_suppress;
         self.terminate(Terminator::CondBranch {
             cond: cond_val,
             true_label: body_label,
@@ -57,7 +74,9 @@ impl Lowerer {
         });
 
         self.start_block(body_label);
+        self.push_type_scope();
         self.lower_stmt(body);
+        self.pop_type_scope();
         let continue_target = self.func().continue_labels.last()
             .expect("continue_labels must be non-empty inside a loop body").0;
         self.terminate(Terminator::Branch(continue_target));
@@ -65,6 +84,7 @@ impl Lowerer {
         self.func_mut().break_labels.pop();
         self.func_mut().continue_labels.pop();
         self.start_block(end_label);
+        self.pop_type_scope();
     }
 
     pub(super) fn lower_for_stmt(
@@ -74,10 +94,14 @@ impl Lowerer {
         inc: &Option<Expr>,
         body: &Stmt,
     ) {
-        // C99: for-init declarations have their own scope.
+        // C99: for-init declarations have their own scope; otherwise push a
+        // type-only scope so enum/tag declarations stay scoped without affecting
+        // func_state.scope_stack / VLA / goto depth tracking.
         let has_decl_init = init.as_ref().is_some_and(|i| matches!(i.as_ref(), ForInit::Declaration(_)));
         if has_decl_init {
             self.push_scope();
+        } else {
+            self.push_type_scope();
         }
 
         // Init
@@ -105,7 +129,11 @@ impl Lowerer {
         // Condition
         self.start_block(cond_label);
         if let Some(cond) = cond {
+            self.collect_expr_enums_scoped(cond);
+            let prev_suppress = self.suppress_expr_enum_collection;
+            self.suppress_expr_enum_collection = true;
             let cond_val = self.lower_condition_expr(cond);
+            self.suppress_expr_enum_collection = prev_suppress;
             self.terminate(Terminator::CondBranch {
                 cond: cond_val,
                 true_label: body_label,
@@ -115,15 +143,28 @@ impl Lowerer {
             self.terminate(Terminator::Branch(body_label));
         }
 
+        // Enum constants declared in the `inc` expression (e.g.
+        // `for (;; sizeof(enum { in = 1 }))`) precede `body` in source order
+        // and are visible in `body`. Collect them once here and suppress
+        // duplicate collection when lowering `inc` below.
+        if let Some(inc) = inc {
+            self.collect_expr_enums_scoped(inc);
+        }
+
         // Body
         self.start_block(body_label);
+        self.push_type_scope();
         self.lower_stmt(body);
+        self.pop_type_scope();
         self.terminate(Terminator::Branch(inc_label));
 
         // Increment
         self.start_block(inc_label);
         if let Some(inc) = inc {
+            let prev_suppress = self.suppress_expr_enum_collection;
+            self.suppress_expr_enum_collection = true;
             self.lower_expr(inc);
+            self.suppress_expr_enum_collection = prev_suppress;
         }
         self.terminate(Terminator::Branch(cond_label));
 
@@ -133,10 +174,14 @@ impl Lowerer {
 
         if has_decl_init {
             self.pop_scope();
+        } else {
+            self.pop_type_scope();
         }
     }
 
     pub(super) fn lower_do_while_stmt(&mut self, body: &Stmt, cond: &Expr) {
+        // C99 6.8.5p5: iteration statements and their loop body have their own block scope.
+        self.push_type_scope();
         let body_label = self.fresh_label();
         let cond_label = self.fresh_label();
         let end_label = self.fresh_label();
@@ -148,11 +193,17 @@ impl Lowerer {
         self.terminate(Terminator::Branch(body_label));
 
         self.start_block(body_label);
+        self.push_type_scope();
         self.lower_stmt(body);
+        self.pop_type_scope();
         self.terminate(Terminator::Branch(cond_label));
 
         self.start_block(cond_label);
+        self.collect_expr_enums_scoped(cond);
+        let prev_suppress = self.suppress_expr_enum_collection;
+        self.suppress_expr_enum_collection = true;
         let cond_val = self.lower_condition_expr(cond);
+        self.suppress_expr_enum_collection = prev_suppress;
         self.terminate(Terminator::CondBranch {
             cond: cond_val,
             true_label: body_label,
@@ -162,6 +213,7 @@ impl Lowerer {
         self.func_mut().break_labels.pop();
         self.func_mut().continue_labels.pop();
         self.start_block(end_label);
+        self.pop_type_scope();
     }
 
     pub(super) fn lower_break_stmt(&mut self) {

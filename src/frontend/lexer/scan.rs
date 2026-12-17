@@ -105,7 +105,12 @@ impl Lexer {
 
         // Identifiers and keywords
         // GCC extension: '$' is allowed in identifiers (-fdollars-in-identifiers, on by default)
-        if ch == b'_' || ch == b'$' || ch.is_ascii_alphabetic() {
+        // Extended identifiers (C11 6.4.2.1, GCC/clang): a non-ASCII UTF-8
+        // character or a universal character name may start an identifier too.
+        if ch == b'_' || ch == b'$' || ch.is_ascii_alphabetic()
+            || self.utf8_ident_char_len(start) > 0
+            || self.ident_ucn_at(start).is_some()
+        {
             return self.lex_identifier(start);
         }
 
@@ -946,9 +951,103 @@ impl Lexer {
         char::from_u32(val).unwrap_or('\u{FFFD}')
     }
 
+    /// Byte length of the non-ASCII UTF-8 character at `pos` if it may appear
+    /// in an identifier, else 0.
+    ///
+    /// Every well-formed multi-byte character is accepted except:
+    /// - PUA-encoded raw bytes (U+E080..U+E0FF), which stand for the bytes of
+    ///   a non-UTF-8 source file and are not characters at all;
+    /// - Unicode white space and the byte order mark, which stay skipped as
+    ///   before (clang treats them as white space as well).
+    ///
+    /// The whole sequence is consumed at once, so an identifier's bytes are
+    /// always valid UTF-8.
+    // TODO: restrict to the C11 Annex D / XID_Start, XID_Continue ranges and
+    //       diagnose the rest instead of accepting any non-space character.
+    fn utf8_ident_char_len(&self, pos: usize) -> usize {
+        let Some(&lead) = self.input.get(pos) else { return 0 };
+        let len = match lead {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return 0,
+        };
+        let Some(bytes) = self.input.get(pos..pos + len) else { return 0 };
+        let Some(c) = std::str::from_utf8(bytes).ok().and_then(|s| s.chars().next()) else { return 0 };
+        match c as u32 {
+            0xE080..=0xE0FF => 0,
+            0x00A0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF => 0,
+            _ => len,
+        }
+    }
+
+    /// A universal character name (`\uXXXX` or `\UXXXXXXXX`, with exactly
+    /// that many hex digits) at `pos` that may appear in an identifier:
+    /// its character and its length in bytes. C11 6.4.3 allows no UCN below
+    /// U+00A0 in an identifier and no surrogate.
+    fn ident_ucn_at(&self, pos: usize) -> Option<(char, usize)> {
+        if self.input.get(pos) != Some(&b'\\') {
+            return None;
+        }
+        let num_digits = match self.input.get(pos + 1) {
+            Some(b'u') => 4,
+            Some(b'U') => 8,
+            _ => return None,
+        };
+        let digits = self.input.get(pos + 2..pos + 2 + num_digits)?;
+        let mut val = 0u32;
+        for &d in digits {
+            if !d.is_ascii_hexdigit() {
+                return None;
+            }
+            val = val * 16 + hex_digit_val(d) as u32;
+        }
+        if val < 0xA0 {
+            return None;
+        }
+        // Reject Unicode whitespace/BOM and PUA raw-byte sentinels, matching
+        // utf8_ident_char_len so UCNs cannot inject spaces into symbol names.
+        match val {
+            0xE080..=0xE0FF
+            | 0x00A0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F
+            | 0x3000 | 0xFEFF => return None,
+            _ => {}
+        }
+        char::from_u32(val).map(|c| (c, 2 + num_digits))
+    }
+
     fn lex_identifier(&mut self, start: usize) -> Token {
-        while self.pos < self.input.len() && (self.input[self.pos] == b'_' || self.input[self.pos] == b'$' || self.input[self.pos].is_ascii_alphanumeric()) {
-            self.pos += 1;
+        // The identifier's spelling when it holds a universal character name:
+        // the UCN is replaced by its UTF-8 character, so `Lefèvre` and
+        // `Lefèvre` are the same identifier. None while the source bytes are
+        // the spelling (the common case, no allocation).
+        let mut ucn_text: Option<String> = None;
+        while self.pos < self.input.len() {
+            let b = self.input[self.pos];
+            if b == b'_' || b == b'$' || b.is_ascii_alphanumeric() {
+                if let Some(t) = ucn_text.as_mut() {
+                    t.push(b as char);
+                }
+                self.pos += 1;
+                continue;
+            }
+            let n = self.utf8_ident_char_len(self.pos);
+            if n > 0 {
+                if let Some(t) = ucn_text.as_mut() {
+                    t.push_str(std::str::from_utf8(&self.input[self.pos..self.pos + n]).unwrap_or(""));
+                }
+                self.pos += n;
+                continue;
+            }
+            if let Some((c, n)) = self.ident_ucn_at(self.pos) {
+                let t = ucn_text.get_or_insert_with(|| {
+                    String::from_utf8_lossy(&self.input[start..self.pos]).into_owned()
+                });
+                t.push(c);
+                self.pos += n;
+                continue;
+            }
+            break;
         }
 
         // Check for wide/unicode char/string prefixes: L'x', L"...", u'x', u"...", U'x', U"..."
@@ -984,7 +1083,10 @@ impl Lexer {
             }
         }
 
-        let text = std::str::from_utf8(&self.input[start..self.pos]).unwrap_or("");
+        let text = match ucn_text {
+            Some(ref t) => t.as_str(),
+            None => std::str::from_utf8(&self.input[start..self.pos]).unwrap_or(""),
+        };
         let span = Span::new(start as u32, self.pos as u32, self.file_id);
 
         // Check for synthetic pragma pack directives emitted by preprocessor

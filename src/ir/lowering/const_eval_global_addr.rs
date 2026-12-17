@@ -173,14 +173,20 @@ impl Lowerer {
             Expr::AddressOf(inner, _) => {
                 match inner.as_ref() {
                     Expr::Identifier(name, _) => {
-                        // Check static local names first (local statics shadow globals)
+                        // Check static local names and block-scope extern __asm__ bindings first
                         if let Some(ref fs) = self.func_state {
                             if let Some(mangled) = fs.static_local_names.get(name) {
                                 return Some(GlobalInit::GlobalAddr(mangled.clone()));
                             }
+                            if let Some(label) = fs.locals.get(name).and_then(|li| li.static_global_name.as_ref()) {
+                                return Some(GlobalInit::GlobalAddr(label.clone()));
+                            }
                         }
                         // Address of a global variable or function
-                        if self.globals.contains_key(name) || self.known_functions.contains(name) {
+                        if self.globals.contains_key(name) {
+                            return Some(GlobalInit::GlobalAddr(self.resolve_var_asm_label(name)));
+                        }
+                        if self.known_functions.contains(name) {
                             // Apply __asm__("label") redirect (e.g. stat -> stat64)
                             let resolved = self.asm_label_map.get(name.as_str())
                                 .cloned()
@@ -224,7 +230,7 @@ impl Lowerer {
                         .unwrap_or_else(|| name.clone());
                     return Some(GlobalInit::GlobalAddr(resolved));
                 }
-                // Check static local array names first (they shadow globals)
+                // Check static local array names and block-scope extern __asm__ arrays first
                 if let Some(ref fs) = self.func_state {
                     if let Some(mangled) = fs.static_local_names.get(name) {
                         if let Some(ginfo) = self.globals.get(mangled) {
@@ -233,11 +239,18 @@ impl Lowerer {
                             }
                         }
                     }
+                    if let Some(li) = fs.locals.get(name) {
+                        if li.is_array {
+                            if let Some(ref label) = li.static_global_name {
+                                return Some(GlobalInit::GlobalAddr(label.clone()));
+                            }
+                        }
+                    }
                 }
                 // Array name decays to pointer: int *p = arr;
                 if let Some(ginfo) = self.globals.get(name) {
                     if ginfo.is_array {
-                        return Some(GlobalInit::GlobalAddr(name.clone()));
+                        return Some(GlobalInit::GlobalAddr(self.resolve_var_asm_label(name)));
                     }
                 }
                 None

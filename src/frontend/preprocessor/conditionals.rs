@@ -10,7 +10,7 @@
 //! String allocations.
 
 use super::macro_defs::MacroTable;
-use super::utils::{is_ident_start_byte, is_ident_cont_byte, bytes_to_str};
+use super::utils::{is_ident_start_at, is_ident_cont_at, bytes_to_str};
 
 /// State of a single conditional (#if/#ifdef/#ifndef block).
 #[derive(Debug, Clone, Copy)]
@@ -149,8 +149,8 @@ fn expand_condition_macros(expr: &str, macros: &MacroTable) -> String {
 
         if i + 7 <= len && &bytes[i..i + 7] == b"defined" {
             // Check it's not part of a larger identifier
-            let before_ok = i == 0 || !is_ident_cont_byte(bytes[i - 1]);
-            let after_ok = i + 7 >= len || !is_ident_cont_byte(bytes[i + 7]);
+            let before_ok = i == 0 || !is_ident_cont_at(bytes, i - 1);
+            let after_ok = i + 7 >= len || !is_ident_cont_at(bytes, i + 7);
             if before_ok && after_ok {
                 let start = i;
                 i += 7;
@@ -169,9 +169,9 @@ fn expand_condition_macros(expr: &str, macros: &MacroTable) -> String {
                     if i < len {
                         i += 1; // closing paren
                     }
-                } else if i < len && is_ident_start_byte(bytes[i]) {
+                } else if i < len && is_ident_start_at(bytes, i) {
                     // defined MACRO
-                    while i < len && is_ident_cont_byte(bytes[i]) {
+                    while i < len && is_ident_cont_at(bytes, i) {
                         i += 1;
                     }
                 }
@@ -202,10 +202,10 @@ fn expand_condition_macros(expr: &str, macros: &MacroTable) -> String {
             continue;
         }
 
-        if is_ident_start_byte(b) {
+        if is_ident_start_at(bytes, i) {
             let start = i;
             i += 1;
-            while i < len && is_ident_cont_byte(bytes[i]) {
+            while i < len && is_ident_cont_at(bytes, i) {
                 i += 1;
             }
             let ident = bytes_to_str(bytes, start, i);
@@ -236,8 +236,17 @@ fn expand_condition_macros(expr: &str, macros: &MacroTable) -> String {
             continue;
         }
 
-        result.push(b as char);
-        i += 1;
+        if b >= 0x80 {
+            if let Some(ch) = std::str::from_utf8(&bytes[i..]).ok().and_then(|s| s.chars().next()) {
+                result.push(ch);
+                i += ch.len_utf8();
+            } else {
+                i += 1;
+            }
+        } else {
+            result.push(b as char);
+            i += 1;
+        }
     }
 
     result
@@ -440,10 +449,10 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
         }
 
         // Identifier or 'defined'
-        if is_ident_start_byte(b) {
+        if is_ident_start_at(bytes, i) {
             let start = i;
             i += 1;
-            while i < len && is_ident_cont_byte(bytes[i]) {
+            while i < len && is_ident_cont_at(bytes, i) {
                 i += 1;
             }
             let ident = bytes_to_str(bytes, start, i);

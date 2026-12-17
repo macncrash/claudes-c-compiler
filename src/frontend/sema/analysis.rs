@@ -19,7 +19,10 @@ use crate::common::error::DiagnosticEngine;
 use crate::common::source::Span;
 use crate::common::symbol_table::{Symbol, SymbolTable};
 use crate::common::type_builder;
-use crate::common::types::{AccessQuals, CType, FunctionType, StructLayout};
+use crate::common::types::{AccessQuals, CType, FunctionType, RcLayout, StructLayout};
+use crate::ir::lowering::global_init_helpers::{
+    explicit_designator_chains, init_list_needs_chain_walk, InitChainCtx, InitObject,
+};
 use crate::frontend::parser::ast::{
     BinOp,
     BlockItem,
@@ -34,6 +37,7 @@ use crate::frontend::parser::ast::{
     ForInit,
     FunctionDef,
     Initializer,
+    InitializerItem,
     SizeofArg,
     Stmt,
     StructFieldDecl,
@@ -630,6 +634,16 @@ impl SemanticAnalyzer {
     fn count_initializer_elements(&self, init: &Initializer, elem_ty: &CType) -> Option<usize> {
         match init {
             Initializer::List(items) => {
+                // Items that continue after a nested designator
+                // ([0].x[2].b = 10, 11) are counted from their explicit
+                // chains ([1].x[0].a = 11): the second one starts element 1.
+                let explicit = if init_list_needs_chain_walk(items) {
+                    let root = InitObject::Type(CType::Array(Box::new(elem_ty.clone()), None));
+                    explicit_designator_chains(self, items, &root)
+                } else {
+                    None
+                };
+                let items: &[InitializerItem] = explicit.as_deref().unwrap_or(items);
                 // Check for brace-wrapped string literal: char c[] = {"hello"}
                 let is_char_elem = matches!(elem_ty, CType::Char | CType::SChar | CType::UChar);
                 let is_int_elem = matches!(elem_ty, CType::Int | CType::UInt);
@@ -939,19 +953,50 @@ impl SemanticAnalyzer {
             }
             Stmt::Return(None, _) => {}
             Stmt::If(cond, then_br, else_br, _) => {
+                // C99 6.8.4p3: selection statements and each substatement have their own block scope.
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_expr(cond);
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_stmt(then_br);
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
                 if let Some(else_stmt) = else_br {
+                    self.symbol_table.push_scope();
+                    self.result.type_context.push_scope();
                     self.analyze_stmt(else_stmt);
+                    self.result.type_context.pop_scope();
+                    self.symbol_table.pop_scope();
                 }
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
             }
             Stmt::While(cond, body, _) => {
+                // C99 6.8.5p5: iteration statements and their loop body have their own block scope.
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_expr(cond);
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_stmt(body);
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
             }
             Stmt::DoWhile(body, cond, _) => {
+                // C99 6.8.5p5: iteration statements and their loop body have their own block scope.
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_stmt(body);
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
                 self.analyze_expr(cond);
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
             }
             Stmt::For(init, cond, inc, body, _) => {
                 self.symbol_table.push_scope();
@@ -972,7 +1017,11 @@ impl SemanticAnalyzer {
                 if let Some(inc) = inc {
                     self.analyze_expr(inc);
                 }
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_stmt(body);
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
                 self.result.type_context.pop_scope();
                 self.symbol_table.pop_scope();
             }
@@ -980,6 +1029,9 @@ impl SemanticAnalyzer {
                 self.analyze_compound_stmt(compound);
             }
             Stmt::Switch(expr, body, _) => {
+                // C99 6.8.4p3: selection statements have their own block scope.
+                self.symbol_table.push_scope();
+                self.result.type_context.push_scope();
                 self.analyze_expr(expr);
                 // C11 6.8.4.2: The controlling expression of a switch statement
                 // shall have integer type.
@@ -995,6 +1047,8 @@ impl SemanticAnalyzer {
                     }
                 }
                 self.analyze_stmt(body);
+                self.result.type_context.pop_scope();
+                self.symbol_table.pop_scope();
             }
             Stmt::Case(expr, body, _) => {
                 self.analyze_expr(expr);
@@ -2228,6 +2282,33 @@ impl SemanticAnalyzer {
                 is_noreturn,
             };
             self.result.functions.insert(name.to_string(), func_info);
+        }
+    }
+}
+
+/// Sema's side of `explicit_designator_chains`, used when the length of an
+/// unsized array is taken from its initializer.
+impl InitChainCtx for SemanticAnalyzer {
+    fn record_layout(&self, key: &str) -> Option<RcLayout> {
+        self.result.type_context.borrow_struct_layouts().get(key).cloned()
+    }
+
+    fn designator_index(&self, expr: &Expr) -> Option<usize> {
+        self.eval_designator_index(expr)
+    }
+
+    fn record_value_size(&self, expr: &Expr) -> Option<usize> {
+        let checker = super::type_checker::ExprTypeChecker {
+            symbols: &self.symbol_table,
+            types: &self.result.type_context,
+            functions: &self.result.functions,
+            expr_types: Some(&self.result.expr_types),
+        };
+        match checker.infer_expr_ctype(expr)? {
+            ct @ (CType::Struct(_) | CType::Union(_)) => {
+                Some(ct.size_ctx(&*self.result.type_context.borrow_struct_layouts()))
+            }
+            _ => None,
         }
     }
 }

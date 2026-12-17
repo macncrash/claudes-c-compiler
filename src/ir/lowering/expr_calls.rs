@@ -976,7 +976,8 @@ impl Lowerer {
         } else {
             // Global function pointer
             let addr = self.fresh_value();
-            self.emit(Instruction::GlobalAddr { dest: addr, name: name.to_string() });
+            let sym = self.resolve_var_asm_label(name);
+            self.emit(Instruction::GlobalAddr { dest: addr, name: sym });
             addr
         };
         let ptr_val = self.fresh_value();

@@ -13,10 +13,11 @@
 // and `_` as word characters (common in ELF symbol names and GAS labels).
 
 /// Returns `true` if `b` is a "word character" for register/symbol matching:
-/// ASCII alphanumeric, `.`, or `_`.
+/// ASCII alphanumeric, `.`, `_`, or a byte of a non-ASCII UTF-8 character
+/// (symbols may hold them: `x1` must not match inside `éx1`).
 #[inline]
 pub(crate) fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'.' || b == b'_'
+    b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b >= 0x80
 }
 
 /// Replace every whole-word occurrence of `old` with `new` in `text`.
@@ -27,9 +28,10 @@ pub(crate) fn is_ident_char(b: u8) -> bool {
 pub(crate) fn replace_whole_word(text: &str, old: &str, new: &str) -> String {
     let bytes = text.as_bytes();
     let old_bytes = old.as_bytes();
+    let new_bytes = new.as_bytes();
     let old_len = old_bytes.len();
     let text_len = bytes.len();
-    let mut result = String::with_capacity(text.len());
+    let mut result: Vec<u8> = Vec::with_capacity(text.len());
     let mut i = 0;
 
     while i < text_len {
@@ -37,15 +39,15 @@ pub(crate) fn replace_whole_word(text: &str, old: &str, new: &str) -> String {
             let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
             let after_ok = i + old_len >= text_len || !is_ident_char(bytes[i + old_len]);
             if before_ok && after_ok {
-                result.push_str(new);
+                result.extend_from_slice(new_bytes);
                 i += old_len;
                 continue;
             }
         }
-        result.push(bytes[i] as char);
+        result.push(bytes[i]);
         i += 1;
     }
-    result
+    String::from_utf8(result).expect("replace_whole_word: valid UTF-8 input preserved")
 }
 
 /// Returns `true` if `text` contains `word` at a word boundary.

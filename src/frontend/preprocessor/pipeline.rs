@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use super::macro_defs::{MacroDef, MacroTable, parse_define};
 use super::conditionals::{ConditionalStack, evaluate_condition};
 use super::builtin_macros::define_builtin_macros;
-use super::utils::{is_ident_start, is_ident_cont};
+use super::utils::{is_ident_start_at, is_ident_cont_at};
 use super::text_processing::{strip_line_comment, split_first_word};
 
 /// Deduplicate a list of macro names, preserving order (first occurrence wins).
@@ -206,8 +206,8 @@ impl Preprocessor {
         // Phase 2: Line splicing (backslash-newline removal)
         // Phase 3: Comment replacement
         // So we must join continued lines BEFORE stripping comments.
-        let source = self.join_continued_lines(source);
-        let (source, line_map) = Self::strip_block_comments(&source);
+        let (source, splice_line_map) = self.join_continued_lines(source);
+        let (source, comment_line_map) = Self::strip_block_comments(&source);
         let mut output = String::with_capacity(source.len());
 
         // For included files, save and reset the conditional stack and line override
@@ -246,9 +246,8 @@ impl Preprocessor {
             let trimmed = line.trim();
 
             // Map output line number to original source line number using the
-            // line_map from comment stripping (accounts for removed newlines in
-            // block comments).
-            let source_line_num = line_map.get(line_num);
+            // line maps from line splicing and comment stripping.
+            let source_line_num = splice_line_map.get(comment_line_map.get(line_num));
 
             // Update __LINE__, accounting for any #line directive override
             let effective_line = if let Some((target_line, source_line_at_directive)) = self.line_override {
@@ -589,15 +588,15 @@ impl Preprocessor {
         let bytes = trimmed.as_bytes();
         let end = bytes.len();
         // Walk backwards to find end of last identifier
-        if !is_ident_cont(bytes[end - 1] as char) {
+        if !is_ident_cont_at(bytes, end - 1) {
             return false;
         }
         let mut start = end - 1;
-        while start > 0 && is_ident_cont(bytes[start - 1] as char) {
+        while start > 0 && is_ident_cont_at(bytes, start - 1) {
             start -= 1;
         }
         // Check that the identifier starts with a valid start character
-        if !is_ident_start(bytes[start] as char) {
+        if !is_ident_start_at(bytes, start) {
             return false;
         }
         let ident = &trimmed[start..end];

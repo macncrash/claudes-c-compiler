@@ -8,7 +8,7 @@
 //! All scanning operates on byte slices for performance (no Vec<char> allocation).
 
 use super::pipeline::Preprocessor;
-use super::utils::{is_ident_start_byte, is_ident_cont_byte, bytes_to_str};
+use super::utils::{is_ident_start_at, is_ident_cont_at, bytes_to_str};
 
 impl Preprocessor {
     /// Replace remaining identifiers (not keywords) with 0 in a #if expression.
@@ -74,10 +74,10 @@ impl Preprocessor {
                     result.push(bytes[i] as char);
                     i += 1;
                 }
-            } else if is_ident_start_byte(bytes[i]) {
+            } else if is_ident_start_at(bytes, i) {
                 let start = i;
                 i += 1;
-                while i < len && is_ident_cont_byte(bytes[i]) {
+                while i < len && is_ident_cont_at(bytes, i) {
                     i += 1;
                 }
                 let ident = bytes_to_str(bytes, start, i);
@@ -88,6 +88,13 @@ impl Preprocessor {
                     result.push_str(ident);
                 } else {
                     result.push('0');
+                }
+            } else if bytes[i] >= 0x80 {
+                if let Some(ch) = std::str::from_utf8(&bytes[i..]).ok().and_then(|s| s.chars().next()) {
+                    result.push(ch);
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
                 }
             } else {
                 result.push(bytes[i] as char);
@@ -108,10 +115,10 @@ impl Preprocessor {
         let mut i = 0;
 
         while i < len {
-            if is_ident_start_byte(bytes[i]) {
+            if is_ident_start_at(bytes, i) {
                 let start = i;
                 i += 1;
-                while i < len && is_ident_cont_byte(bytes[i]) {
+                while i < len && is_ident_cont_at(bytes, i) {
                     i += 1;
                 }
                 let ident = bytes_to_str(bytes, start, i);
@@ -131,7 +138,7 @@ impl Preprocessor {
                     };
 
                     let name_start = i;
-                    while i < len && is_ident_cont_byte(bytes[i]) {
+                    while i < len && is_ident_cont_at(bytes, i) {
                         i += 1;
                     }
                     let name = bytes_to_str(bytes, name_start, i);
@@ -168,8 +175,17 @@ impl Preprocessor {
                 continue;
             }
 
-            result.push(bytes[i] as char);
-            i += 1;
+            if bytes[i] >= 0x80 {
+                if let Some(ch) = std::str::from_utf8(&bytes[i..]).ok().and_then(|s| s.chars().next()) {
+                    result.push(ch);
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+            } else {
+                result.push(bytes[i] as char);
+                i += 1;
+            }
         }
 
         result
@@ -189,7 +205,7 @@ impl Preprocessor {
             *i += 1;
         }
         let start = *i;
-        while *i < len && is_ident_cont_byte(bytes[*i]) {
+        while *i < len && is_ident_cont_at(bytes, *i) {
             *i += 1;
         }
         let name = bytes_to_str(bytes, start, *i);
@@ -216,7 +232,7 @@ impl Preprocessor {
             *i += 1;
         }
         let start = *i;
-        while *i < len && is_ident_cont_byte(bytes[*i]) {
+        while *i < len && is_ident_cont_at(bytes, *i) {
             *i += 1;
         }
         let name = bytes_to_str(bytes, start, *i);

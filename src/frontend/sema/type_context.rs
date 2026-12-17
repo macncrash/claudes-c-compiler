@@ -64,6 +64,9 @@ pub fn extract_fptr_typedef_info(
     })
 }
 
+/// Saved previous state for an entry in `TypeContext::enum_constants`.
+pub type EnumUndoEntry = (String, Option<(i64, Option<usize>, Option<CType>)>);
+
 /// Records undo operations for type-system scoped state.
 ///
 /// Pushed on scope entry, popped on scope exit. Tracks both newly-added keys
@@ -71,8 +74,11 @@ pub fn extract_fptr_typedef_info(
 /// across enum_constants, struct_layouts, ctype_cache, and typedefs.
 #[derive(Debug)]
 pub struct TypeScopeFrame {
-    /// Keys newly inserted into `enum_constants`.
-    pub enums_added: Vec<String>,
+    /// LIFO undo log for `enum_constants` in this scope: `(key, previous_state)`.
+    /// `None` means the key did not previously exist and must be removed on exit;
+    /// `Some((val, depth, ty))` restores the prior binding. Unwinding in reverse
+    /// order handles repeated insertions of the same name within one scope.
+    pub enum_undo: Vec<EnumUndoEntry>,
     /// Keys newly inserted into `struct_layouts`.
     pub struct_layouts_added: Vec<String>,
     /// Keys that were overwritten in `struct_layouts`: (key, previous_value).
@@ -98,7 +104,7 @@ pub struct TypeScopeFrame {
 impl TypeScopeFrame {
     fn new() -> Self {
         Self {
-            enums_added: Vec::new(),
+            enum_undo: Vec::new(),
             struct_layouts_added: Vec::new(),
             struct_layouts_shadowed: Vec::new(),
             ctype_cache_added: Vec::new(),
@@ -397,10 +403,24 @@ impl TypeContext {
     /// enum_constants, struct_layouts, ctype_cache, and typedefs.
     pub fn pop_scope(&mut self) {
         if let Some(frame) = self.scope_stack.get_mut().pop() {
-            for key in frame.enums_added {
-                self.enum_constants.remove(&key);
-                self.enum_constant_depths.remove(&key);
-                self.enum_constant_types.remove(&key);
+            for (key, prev) in frame.enum_undo.into_iter().rev() {
+                if let Some((old_val, old_depth, old_ty)) = prev {
+                    self.enum_constants.insert(key.clone(), old_val);
+                    if let Some(d) = old_depth {
+                        self.enum_constant_depths.insert(key.clone(), d);
+                    } else {
+                        self.enum_constant_depths.remove(&key);
+                    }
+                    if let Some(ty) = old_ty {
+                        self.enum_constant_types.insert(key, ty);
+                    } else {
+                        self.enum_constant_types.remove(&key);
+                    }
+                } else {
+                    self.enum_constants.remove(&key);
+                    self.enum_constant_depths.remove(&key);
+                    self.enum_constant_types.remove(&key);
+                }
             }
             let layouts = self.struct_layouts.get_mut();
             for key in frame.struct_layouts_added {
@@ -488,13 +508,18 @@ impl TypeContext {
 
     /// Insert an enum constant, tracking the change in the current scope frame.
     pub fn insert_enum_scoped(&mut self, name: String, value: i64) {
-        let track = !self.enum_constants.contains_key(&name);
-        if track {
-            if let Some(frame) = self.scope_stack.get_mut().last_mut() {
-                frame.enums_added.push(name.clone());
-            }
+        let prev = self.enum_constants.get(&name).copied().map(|old_val| {
+            (
+                old_val,
+                self.enum_constant_depths.get(&name).copied(),
+                self.enum_constant_types.get(&name).cloned(),
+            )
+        });
+        let depth = self.scope_stack.get_mut().len();
+        if let Some(frame) = self.scope_stack.get_mut().last_mut() {
+            frame.enum_undo.push((name.clone(), prev));
         }
-        self.enum_constant_depths.insert(name.clone(), self.scope_stack.get_mut().len());
+        self.enum_constant_depths.insert(name.clone(), depth);
         self.enum_constants.insert(name, value);
     }
 

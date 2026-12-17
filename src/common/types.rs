@@ -557,6 +557,11 @@ struct StructLayoutBuilder {
     struct_packed: bool,
     pragma: Option<usize>,
     ms_struct: bool,
+    /// Furthest byte any ms_struct bit-field storage unit has reached. A
+    /// zero-width bit-field can move the layout cursor back inside the
+    /// previous unit (see layout_ms_zero_width_bitfield), but the struct
+    /// still has to cover that unit.
+    ms_max_end: usize,
 }
 
 impl StructLayoutBuilder {
@@ -573,6 +578,7 @@ impl StructLayoutBuilder {
             struct_packed,
             pragma,
             ms_struct,
+            ms_max_end: 0,
         }
     }
 
@@ -712,6 +718,52 @@ impl StructLayoutBuilder {
         self.in_bitfield = true;
     }
 
+    /// Alignment of a bit-field under ms_struct, as clang computes it: the
+    /// size of the declared type, whatever __attribute__((packed)) says (on
+    /// the field or the struct); an aligned attribute raises it; #pragma
+    /// pack(N) caps it, but only for a field of nonzero width. A zero-width
+    /// bit-field that does not follow a bit-field starts from 1, so it has
+    /// no effect. The result also raises the struct's alignment: under
+    /// #pragma pack(1), { unsigned x : 5; unsigned : 0; unsigned z : 5; }
+    /// is 4-aligned.
+    fn ms_bitfield_alignment(&mut self, field: &StructField, bw: u32, field_size: usize) -> usize {
+        let mut align = if bw == 0 && !self.in_bitfield { 1 } else { field_size.max(1) };
+        if let Some(explicit) = field.alignment {
+            align = align.max(explicit);
+        }
+        if bw > 0 {
+            if let Some(n) = self.pragma {
+                align = align.min(n).max(1);
+            }
+        }
+        self.max_align = self.max_align.max(align);
+        align
+    }
+
+    /// Handle a zero-width bit-field under ms_struct, as clang does. After a
+    /// bit-field of a different storage size it closes that unit and aligns
+    /// its end. After one of the same size the unit is still open, and the
+    /// boundary is taken from the bits used so far: with an unaligned unit
+    /// (#pragma pack) that can be inside the unit, where the next field then
+    /// starts, as in { char c; int x : 12; int : 0; int z : 3; } under
+    /// pack(1), which puts z at byte 4. Anywhere else `field_align` is 1 (or
+    /// an explicit alignment) and nothing moves.
+    fn layout_ms_zero_width_bitfield(&mut self, field_size: usize, field_align: usize) {
+        let mut end = self.offset;
+        if self.in_bitfield {
+            let unit_end = self.bf_unit_offset + self.bf_unit_size;
+            self.ms_max_end = self.ms_max_end.max(unit_end);
+            end = if self.bf_unit_size == field_size {
+                self.bf_unit_offset + (self.bf_bit_pos as usize).div_ceil(8)
+            } else {
+                unit_end
+            };
+        }
+        self.offset = align_up(end, field_align);
+        self.in_bitfield = false;
+        self.bf_bit_pos = 0;
+    }
+
     /// Layout a bitfield under MS struct rules (__attribute__((ms_struct)) / #pragma ms_struct on):
     /// adjacent bitfields share a storage unit only if their declared types have the same size
     /// and the new field fits in the remaining bits; otherwise the prior storage unit closes at
@@ -800,7 +852,7 @@ impl StructLayoutBuilder {
             }
         }
 
-        let size = align_up(self.offset, self.max_align);
+        let size = align_up(self.offset.max(self.ms_max_end), self.max_align);
         StructLayout {
             fields: self.field_layouts,
             size,
@@ -906,25 +958,22 @@ impl StructLayout {
         let mut b = StructLayoutBuilder::new(fields.len(), struct_packed, pragma, is_ms_struct);
         for field in fields {
             if is_ms_struct {
-                if field.bit_width == Some(0) {
-                    // Under ms_struct, a zero-width bitfield has an effect ONLY if
-                    // immediately preceded by a nonzero-width bitfield: it closes
-                    // the current storage unit, aligns to the zero-width field's
-                    // effective alignment, and raises struct alignment to match.
-                    // Otherwise it is completely ignored.
-                    if b.in_bitfield {
-                        let (zero_align, _) = b.compute_field_alignment(field, ctx);
-                        b.offset = b.bf_unit_offset + b.bf_unit_size;
-                        b.offset = align_up(b.offset, zero_align);
-                        b.in_bitfield = false;
-                        b.bf_bit_pos = 0;
-                    }
-                    continue;
-                }
-                let (field_align, field_size) = b.compute_field_alignment(field, ctx);
+                // Under ms_struct a bit-field's alignment follows its own
+                // rules (ms_bitfield_alignment): the packed attribute does
+                // not apply to it and #pragma pack does not cap a zero-width
+                // one. A zero-width bit-field has an effect only right after
+                // a nonzero-width bit-field. Other members are aligned as in
+                // any struct.
                 if let Some(bw) = field.bit_width {
-                    b.layout_ms_struct_bitfield(field, bw, field_size, field_align);
+                    let field_size = field.ty.size_ctx(ctx);
+                    let field_align = b.ms_bitfield_alignment(field, bw, field_size);
+                    if bw == 0 {
+                        b.layout_ms_zero_width_bitfield(field_size, field_align);
+                    } else {
+                        b.layout_ms_struct_bitfield(field, bw, field_size, field_align);
+                    }
                 } else {
+                    let (field_align, field_size) = b.compute_field_alignment(field, ctx);
                     b.layout_regular_field(field, field_size, field_align);
                 }
                 continue;

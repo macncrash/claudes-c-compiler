@@ -209,18 +209,20 @@ impl Preprocessor {
     ///
     /// Returns `Cow::Borrowed` when the source has no continuation backslashes
     /// (the common case), avoiding a String allocation entirely.
-    pub(super) fn join_continued_lines<'a>(&self, source: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(super) fn join_continued_lines<'a>(&self, source: &'a str) -> (std::borrow::Cow<'a, str>, LineMap) {
         // Fast path: if the source contains no backslashes at all, there can't
         // be any line continuations. We check for '\' rather than "\\\n" because
         // GCC/Clang treat backslash + whitespace + newline as a continuation too.
         if !source.contains('\\') {
-            return std::borrow::Cow::Borrowed(source);
+            return (std::borrow::Cow::Borrowed(source), LineMap::Identity);
         }
 
         let mut result = String::with_capacity(source.len());
+        let mut line_map: Vec<usize> = Vec::new();
         let mut continuation = false;
+        let mut any_splice = false;
 
-        for line in source.lines() {
+        for (src_line, line) in source.lines().enumerate() {
             let bs_pos = Self::find_continuation_backslash(line);
             if continuation {
                 // This line continues from the previous
@@ -232,16 +234,21 @@ impl Preprocessor {
                     result.push('\n');
                     continuation = false;
                 }
-            } else if let Some(pos) = bs_pos {
-                result.push_str(&line[..pos]);
-                continuation = true;
             } else {
-                result.push_str(line);
-                result.push('\n');
+                line_map.push(src_line);
+                if let Some(pos) = bs_pos {
+                    result.push_str(&line[..pos]);
+                    continuation = true;
+                    any_splice = true;
+                } else {
+                    result.push_str(line);
+                    result.push('\n');
+                }
             }
         }
 
-        std::borrow::Cow::Owned(result)
+        let map = if any_splice { LineMap::Mapped(line_map) } else { LineMap::Identity };
+        (std::borrow::Cow::Owned(result), map)
     }
 
     /// Check if a line ends with a continuation backslash (optionally followed by whitespace).

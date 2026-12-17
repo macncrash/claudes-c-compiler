@@ -22,6 +22,8 @@ use super::definitions::SwitchFrame;
 
 impl Lowerer {
     pub(super) fn lower_switch_stmt(&mut self, expr: &Expr, body: &Stmt) {
+        // C99 6.8.4p3: selection statements have their own block scope.
+        self.push_type_scope();
         // C99 6.8.4.2: Integer promotions are performed on the controlling expression.
         // Non-integer types (pointers, floats, etc.) are rejected by sema; this Ptr
         // arm is a defensive fallback to avoid crashes if sema is bypassed.
@@ -37,7 +39,11 @@ impl Lowerer {
             IrType::Ptr => crate::common::types::target_int_ir_type(),
             _ => c_ty,
         };
+        self.collect_expr_enums_scoped(expr);
+        let prev_suppress = self.suppress_expr_enum_collection;
+        self.suppress_expr_enum_collection = true;
         let val = self.lower_expr(expr);
+        self.suppress_expr_enum_collection = prev_suppress;
         let val = if switch_expr_ty != raw_expr_ty {
             self.emit_implicit_cast(val, raw_expr_ty, switch_expr_ty)
         } else {
@@ -83,6 +89,7 @@ impl Lowerer {
         self.start_block(dispatch_label);
         self.emit_switch_dispatch(&val, switch_alloca, &cases, &case_ranges, fallback, expr_type);
         self.start_block(end_label);
+        self.pop_type_scope();
     }
 
     /// Emit the dispatch chain for a switch statement. For compile-time constant

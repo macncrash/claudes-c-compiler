@@ -472,7 +472,12 @@ impl Lowerer {
             // __builtin_va_arg_pack / __builtin_va_arg_pack_len return int
             "__builtin_va_arg_pack" | "__builtin_va_arg_pack_len" => Some(IrType::I32),
             // __builtin_thread_pointer returns a void pointer (thread pointer / TLS base)
-            "__builtin_thread_pointer" => Some(IrType::Ptr),
+            "__builtin_thread_pointer"
+            | "__builtin_strncat" | "__builtin_strdup" | "__builtin_strndup"
+            | "__builtin_stpcpy" | "__builtin_memchr" => Some(IrType::Ptr),
+            "__builtin_strcspn" | "__builtin_strspn" => {
+                Some(if crate::common::types::target_is_32bit() { IrType::U32 } else { IrType::U64 })
+            }
             _ => None,
         }
     }

@@ -17,7 +17,7 @@ use std::cell::Cell;
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
 use super::utils::{
-    is_ident_start_byte, is_ident_cont_byte, bytes_to_str,
+    is_ident_start_byte, is_ident_cont_byte, is_ident_start_at, is_ident_cont_at, bytes_to_str,
     skip_literal_bytes, copy_literal_bytes_to_string,
 };
 
@@ -348,8 +348,8 @@ impl MacroTable {
             return None;
         }
         let et_bytes = expanded_trimmed.as_bytes();
-        if !is_ident_start_byte(et_bytes[0])
-            || !et_bytes.iter().all(|&b| is_ident_cont_byte(b))
+        if !is_ident_start_at(et_bytes, 0)
+            || !(0..et_bytes.len()).all(|k| is_ident_cont_at(et_bytes, k))
             || expanding.contains(expanded_trimmed)
         {
             return None;
@@ -388,7 +388,7 @@ impl MacroTable {
                 i = copy_literal_bytes_to_string(bytes, i, b, &mut result);
             } else if b == BLUE_PAINT_MARKER {
                 i = Self::copy_blue_painted(bytes, i, &mut result);
-            } else if is_ident_start_byte(b) && !(self.asm_mode && b == b'$') {
+            } else if is_ident_start_at(bytes, i) && !(self.asm_mode && b == b'$') {
                 i = self.expand_identifier(text, bytes, i, &mut result, expanding);
             } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
                 i = Self::copy_block_comment(bytes, i, &mut result);
@@ -433,7 +433,7 @@ impl MacroTable {
         result.push(BLUE_PAINT_MARKER as char);
         let start = i + 1;
         let mut j = start;
-        while j < bytes.len() && is_ident_cont_byte(bytes[j]) {
+        while j < bytes.len() && is_ident_cont_at(bytes, j) {
             j += 1;
         }
         let slice = std::str::from_utf8(&bytes[start..j]).unwrap_or("");
@@ -446,7 +446,7 @@ impl MacroTable {
                          result: &mut String, expanding: &mut FxHashSet<String>) -> usize {
         let len = bytes.len();
         let mut i = start + 1;
-        while i < len && is_ident_cont_byte(bytes[i]) {
+        while i < len && is_ident_cont_at(bytes, i) {
             i += 1;
         }
         let ident = bytes_to_str(bytes, start, i);
@@ -886,9 +886,8 @@ impl MacroTable {
         while i < len {
             if bytes[i] == b'#' && i + 1 < len && bytes[i + 1] == b'#' {
                 // Token paste operator ##
-                while result.ends_with(' ') || result.ends_with('\t') {
-                    result.pop();
-                }
+                let trimmed_len = result.trim_end().len();
+                result.truncate(trimmed_len);
 
                 let left_token = extract_trailing_ident(&result);
                 if let Some(ref left_ident) = left_token {
@@ -930,9 +929,9 @@ impl MacroTable {
                     i += 1;
                 }
 
-                if i < len && is_ident_start_byte(bytes[i]) {
+                if i < len && is_ident_start_at(bytes, i) {
                     let start = i;
-                    while i < len && is_ident_cont_byte(bytes[i]) {
+                    while i < len && is_ident_cont_at(bytes, i) {
                         i += 1;
                     }
                     let right_ident = bytes_to_str(bytes, start, i);
@@ -974,8 +973,17 @@ impl MacroTable {
                         result.push(PASTE_PROTECT_END as char);
                     }
                 } else if i < len {
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    if bytes[i] >= 0x80 {
+                        if let Some(ch) = std::str::from_utf8(&bytes[i..]).ok().and_then(|s| s.chars().next()) {
+                            result.push(ch);
+                            i += ch.len_utf8();
+                        } else {
+                            i += 1;
+                        }
+                    } else {
+                        result.push(bytes[i] as char);
+                        i += 1;
+                    }
                 }
                 continue;
             }
@@ -986,9 +994,9 @@ impl MacroTable {
                 while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
                     i += 1;
                 }
-                if i < len && is_ident_start_byte(bytes[i]) {
+                if i < len && is_ident_start_at(bytes, i) {
                     let start = i;
-                    while i < len && is_ident_cont_byte(bytes[i]) {
+                    while i < len && is_ident_cont_at(bytes, i) {
                         i += 1;
                     }
                     let param_name = bytes_to_str(bytes, start, i);
@@ -1074,10 +1082,10 @@ impl MacroTable {
                 continue;
             }
 
-            if is_ident_start_byte(bytes[i]) {
+            if is_ident_start_at(bytes, i) {
                 let start = i;
                 i += 1;
-                while i < len && is_ident_cont_byte(bytes[i]) {
+                while i < len && is_ident_cont_at(bytes, i) {
                     i += 1;
                 }
                 let ident = bytes_to_str(bytes, start, i);
@@ -1130,7 +1138,7 @@ impl MacroTable {
                     && bytes[i] != PASTE_PROTECT_START
                     && bytes[i] != b'"'
                     && bytes[i] != b'\''
-                    && !is_ident_start_byte(bytes[i])
+                    && !is_ident_start_at(bytes, i)
                 {
                     i += 1;
                 }
@@ -1223,9 +1231,9 @@ fn replace_va_opt(body: &str, present: bool) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'"' | b'\'' => i = skip_literal_bytes(bytes, i, bytes[i]),
-            b if is_ident_start_byte(b) => {
+            _ if is_ident_start_at(bytes, i) => {
                 let start = i;
-                while i < bytes.len() && is_ident_cont_byte(bytes[i]) {
+                while i < bytes.len() && is_ident_cont_at(bytes, i) {
                     i += 1;
                 }
                 if &body[start..i] != "__VA_OPT__" {
@@ -1312,14 +1320,14 @@ fn extract_trailing_ident(s: &str) -> Option<String> {
         return None;
     }
     let end = bytes.len();
-    if !is_ident_cont_byte(bytes[end - 1]) {
+    if !is_ident_cont_at(bytes, end - 1) {
         return None;
     }
     let mut start = end - 1;
-    while start > 0 && is_ident_cont_byte(bytes[start - 1]) {
+    while start > 0 && is_ident_cont_at(bytes, start - 1) {
         start -= 1;
     }
-    if !is_ident_start_byte(bytes[start]) {
+    if !is_ident_start_at(bytes, start) {
         return None;
     }
     // Check for blue-paint marker immediately before the identifier
@@ -1345,10 +1353,10 @@ fn contains_standalone_ident(s: &str, ident: &str) -> bool {
     while i + ident_len <= s_bytes.len() {
         if &s_bytes[i..i + ident_len] == ident_bytes {
             // Check that the character before is not an ident character
-            let before_ok = i == 0 || !is_ident_cont_byte(s_bytes[i - 1]);
+            let before_ok = i == 0 || !is_ident_cont_at(s_bytes, i - 1);
             // Check that the character after is not an ident character
             let after_ok = i + ident_len >= s_bytes.len()
-                || !is_ident_cont_byte(s_bytes[i + ident_len]);
+                || !is_ident_cont_at(s_bytes, i + ident_len);
             if before_ok && after_ok {
                 return true;
             }
@@ -1362,9 +1370,9 @@ fn contains_standalone_ident(s: &str, ident: &str) -> bool {
 /// Operates on bytes to avoid Vec<char> allocation.
 fn stringify_arg(arg: &str) -> String {
     let trimmed = arg.trim();
-    let mut result = String::new();
     let bytes = trimmed.as_bytes();
     let len = bytes.len();
+    let mut result: Vec<u8> = Vec::with_capacity(len);
     let mut i = 0;
 
     while i < len {
@@ -1379,7 +1387,7 @@ fn stringify_arg(arg: &str) -> String {
         // Collapse whitespace sequences to a single space
         if bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' {
             if !result.is_empty() {
-                result.push(' ');
+                result.push(b' ');
             }
             while i < len && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n') {
                 i += 1;
@@ -1389,29 +1397,29 @@ fn stringify_arg(arg: &str) -> String {
 
         // Handle string literals - escape " and \ inside them
         if bytes[i] == b'"' {
-            result.push_str("\\\"");
+            result.extend_from_slice(b"\\\"");
             i += 1;
             while i < len && bytes[i] != b'"' {
                 if bytes[i] == b'\\' {
-                    result.push_str("\\\\");
+                    result.extend_from_slice(b"\\\\");
                     i += 1;
                     if i < len {
                         if bytes[i] == b'"' {
-                            result.push_str("\\\"");
+                            result.extend_from_slice(b"\\\"");
                         } else if bytes[i] == b'\\' {
-                            result.push_str("\\\\");
+                            result.extend_from_slice(b"\\\\");
                         } else {
-                            result.push(bytes[i] as char);
+                            result.push(bytes[i]);
                         }
                         i += 1;
                     }
                 } else {
-                    result.push(bytes[i] as char);
+                    result.push(bytes[i]);
                     i += 1;
                 }
             }
             if i < len {
-                result.push_str("\\\"");
+                result.extend_from_slice(b"\\\"");
                 i += 1;
             }
             continue;
@@ -1419,47 +1427,47 @@ fn stringify_arg(arg: &str) -> String {
 
         // Handle char literals
         if bytes[i] == b'\'' {
-            result.push('\'');
+            result.push(b'\'');
             i += 1;
             while i < len && bytes[i] != b'\'' {
                 if bytes[i] == b'\\' {
-                    result.push_str("\\\\");
+                    result.extend_from_slice(b"\\\\");
                     i += 1;
                     if i < len {
                         if bytes[i] == b'\\' {
-                            result.push_str("\\\\");
+                            result.extend_from_slice(b"\\\\");
                         } else if bytes[i] == b'"' {
-                            result.push_str("\\\"");
+                            result.extend_from_slice(b"\\\"");
                         } else {
-                            result.push(bytes[i] as char);
+                            result.push(bytes[i]);
                         }
                         i += 1;
                     }
                 } else if bytes[i] == b'"' {
-                    result.push_str("\\\"");
+                    result.extend_from_slice(b"\\\"");
                     i += 1;
                 } else {
-                    result.push(bytes[i] as char);
+                    result.push(bytes[i]);
                     i += 1;
                 }
             }
             if i < len {
-                result.push('\'');
+                result.push(b'\'');
                 i += 1;
             }
             continue;
         }
 
-        result.push(bytes[i] as char);
+        result.push(bytes[i]);
         i += 1;
     }
 
     // Trim trailing space
-    if result.ends_with(' ') {
+    if result.last() == Some(&b' ') {
         result.pop();
     }
 
-    result
+    String::from_utf8(result).expect("stringify_arg: valid UTF-8 input preserved")
 }
 
 /// Parse a #define directive line and return a MacroDef.
@@ -1476,10 +1484,10 @@ pub fn parse_define(line: &str) -> Option<MacroDef> {
     let mut i = 0;
 
     // Parse macro name
-    if !is_ident_start_byte(bytes[0]) {
+    if !is_ident_start_at(bytes, 0) {
         return None;
     }
-    while i < len && is_ident_cont_byte(bytes[i]) {
+    while i < len && is_ident_cont_at(bytes, i) {
         i += 1;
     }
     let name = bytes_to_str(bytes, 0, i).to_string();
@@ -1518,9 +1526,9 @@ pub fn parse_define(line: &str) -> Option<MacroDef> {
                 break;
             }
 
-            if is_ident_start_byte(bytes[i]) {
+            if is_ident_start_at(bytes, i) {
                 let start = i;
-                while i < len && is_ident_cont_byte(bytes[i]) {
+                while i < len && is_ident_cont_at(bytes, i) {
                     i += 1;
                 }
                 let param = bytes_to_str(bytes, start, i).to_string();

@@ -13,8 +13,24 @@ use crate::frontend::parser::ast::{
     Initializer,
     InitializerItem,
 };
-use crate::common::types::{CType, IrType, StructLayout};
+use crate::common::types::{CType, IrType, RcLayout, StructLayout};
+use super::global_init_helpers::{explicit_designator_chains, init_list_needs_chain_walk, InitChainCtx, InitObject};
 use super::lower::Lowerer;
+
+/// The lowerer's side of `explicit_designator_chains` (global_init_helpers).
+impl InitChainCtx for Lowerer {
+    fn record_layout(&self, key: &str) -> Option<RcLayout> {
+        self.types.borrow_struct_layouts().get(key).cloned()
+    }
+
+    fn designator_index(&self, expr: &Expr) -> Option<usize> {
+        self.eval_const_expr_for_designator(expr)
+    }
+
+    fn record_value_size(&self, expr: &Expr) -> Option<usize> {
+        self.struct_value_size(expr)
+    }
+}
 
 impl Lowerer {
     /// Compute the effective array size from an initializer list with potential designators.
@@ -214,6 +230,17 @@ impl Lowerer {
         items: &[InitializerItem],
         layout: &StructLayout,
     ) -> usize {
+        // Items that continue after a nested designator ([0].x[2].b = 10, 11)
+        // are counted from their explicit chains ([1].x[0].a = 11): the
+        // second one starts element 1.
+        let explicit = if init_list_needs_chain_walk(items) {
+            let root = InitObject::Array(Box::new(InitObject::Record(std::rc::Rc::new(layout.clone()))), None);
+            explicit_designator_chains(self, items, &root)
+        } else {
+            None
+        };
+        let items = explicit.as_deref().unwrap_or(items);
+
         // Use flat scalar count: accounts for array fields consuming multiple items
         let flat_count = self.flat_scalar_count_for_layout(layout);
         if flat_count == 0 {

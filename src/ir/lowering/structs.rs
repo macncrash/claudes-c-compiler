@@ -268,7 +268,8 @@ impl Lowerer {
                 }
                 if self.globals.contains_key(name) {
                     let addr = self.fresh_value();
-                    self.emit(Instruction::GlobalAddr { dest: addr, name: name.clone() });
+                    let sym = self.resolve_var_asm_label(name);
+                    self.emit(Instruction::GlobalAddr { dest: addr, name: sym });
                     return addr;
                 }
                 // Unknown - try to evaluate as expression

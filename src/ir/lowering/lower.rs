@@ -51,6 +51,7 @@ use crate::frontend::sema::type_context::TypeContext;
 const MAX_ZEROED_BY_STORES: usize = 256;
 
 pub(super) type ExprCTypeCacheEntry = (Discriminant<Expr>, Span, Option<CType>);
+pub(super) type TypeScopeLocalShadow = (String, Option<LocalInfo>, Option<String>);
 
 /// Lowers AST to IR (alloca-based, not yet SSA).
 pub struct Lowerer {
@@ -126,6 +127,17 @@ pub struct Lowerer {
     /// E.g., `extern int strerror_r(...) __asm__("__xpg_strerror_r")` maps
     /// "strerror_r" -> "__xpg_strerror_r". Used to redirect calls/references at IR emission.
     pub(super) asm_label_map: FxHashMap<String, String>,
+    /// Maps file-scope variable C names to linker symbol overrides from `__asm__("label")`.
+    /// Applied at file-scope global reference sites (not post-hoc in `emit`, so
+    /// block-scope `extern ... __asm__` and function labels are never double-renamed).
+    pub(super) var_asm_label_map: FxHashMap<String, String>,
+    /// Undo stack for local/static variable shadows created by enum constants inside
+    /// lightweight type-only scopes (`push_type_scope` / `pop_type_scope`).
+    pub(super) type_scope_local_shadows: Vec<Vec<TypeScopeLocalShadow>>,
+    /// Set while lowering a `for` loop's increment expression whose enum constants
+    /// were already collected before the loop body (prevents double evaluation of
+    /// self-shadowing enumerators like `enum { A = A + 1 }`).
+    pub(super) suppress_expr_enum_collection: bool,
     /// Memoization cache for get_expr_ctype().
     /// Maps `ExprId` keys to their resolved CType plus the Expr discriminant at
     /// insertion time. The discriminant is checked on cache hit to detect address
@@ -238,6 +250,9 @@ impl Lowerer {
             local_label_scopes: Vec::new(),
             next_local_label_scope: 0,
             asm_label_map: FxHashMap::default(),
+            var_asm_label_map: FxHashMap::default(),
+            type_scope_local_shadows: Vec::new(),
+            suppress_expr_enum_collection: false,
             expr_ctype_cache: RefCell::new(FxHashMap::default()),
             static_init_depth: 0,
             not_const_binops: RefCell::new(FxHashSet::default()),
@@ -512,6 +527,36 @@ impl Lowerer {
             .collect()
     }
 
+    /// Push a lightweight type-only scope (for C99 selection/iteration statements
+    /// and declaration-free blocks) without touching `func_state.scope_stack`,
+    /// VLA stack saves, cleanup variables, or goto label depths.
+    pub(super) fn push_type_scope(&mut self) {
+        self.types.push_scope();
+        self.type_scope_local_shadows.push(Vec::new());
+    }
+
+    /// Pop a lightweight type-only scope and restore any shadowed locals/statics.
+    pub(super) fn pop_type_scope(&mut self) {
+        self.types.pop_scope();
+        if let Some(shadows) = self.type_scope_local_shadows.pop() {
+            if let Some(fs) = self.func_state.as_mut() {
+                for (name, old_local, old_static) in shadows.into_iter().rev() {
+                    if let Some(li) = old_local {
+                        fs.locals.insert(name.clone(), li);
+                    }
+                    if let Some(st) = old_static {
+                        fs.static_local_names.insert(name, st);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolve a file-scope variable C name through `var_asm_label_map`.
+    pub(super) fn resolve_var_asm_label(&self, name: &str) -> String {
+        self.var_asm_label_map.get(name).cloned().unwrap_or_else(|| name.to_string())
+    }
+
     /// Remove a local variable, tracking the removal in the current scope frame.
     pub(super) fn shadow_local_for_scope(&mut self, name: &str) {
         self.func_mut().shadow_local_for_scope(name);
@@ -615,6 +660,14 @@ impl Lowerer {
                                 _ => asm_label.clone(),
                             };
                             self.asm_label_map.insert(declarator.name.clone(), label);
+                        } else if Self::is_asm_label_alias(decl, declarator) {
+                            // A variable named by its linker symbol (same Darwin
+                            // `_` rule as above).
+                            let label = match asm_label.strip_prefix('_') {
+                                Some(rest) if self.target.is_darwin() => rest.to_string(),
+                                _ => asm_label.clone(),
+                            };
+                            self.var_asm_label_map.insert(declarator.name.clone(), label);
                         }
                     }
 
@@ -812,6 +865,7 @@ impl Lowerer {
                 }
             }
         }
+        self.apply_var_asm_labels();
         (self.module, self.diagnostics.into_inner())
     }
 
@@ -1305,7 +1359,15 @@ impl Lowerer {
                         // It hides a variable of the name from further out
                         // (`int F; { enum { F = 3 }; int a[F]; }`) until the
                         // block ends.
-                        if let Some(fs) = self.func_state.as_mut() {
+                        if let Some(shadows) = self.type_scope_local_shadows.last_mut() {
+                            if let Some(fs) = self.func_state.as_mut() {
+                                let old_local = fs.locals.remove(&variant.name);
+                                let old_static = fs.static_local_names.remove(&variant.name);
+                                if old_local.is_some() || old_static.is_some() {
+                                    shadows.push((variant.name.clone(), old_local, old_static));
+                                }
+                            }
+                        } else if let Some(fs) = self.func_state.as_mut() {
                             fs.shadow_local_for_scope(&variant.name);
                             fs.shadow_static_for_scope(&variant.name);
                         }
@@ -1351,6 +1413,106 @@ impl Lowerer {
     /// Collect enum constants from a type specifier, using scoped insertion.
     pub(super) fn collect_enum_constants_scoped(&mut self, ts: &TypeSpecifier) {
         self.collect_enum_constants_impl(ts, true);
+    }
+
+    /// Fast check whether a `TypeSpecifier` could possibly contain an inline
+    /// `enum` definition (avoids walking scalar casts like `(int)` or `(void *)`).
+    #[inline]
+    fn type_spec_may_contain_enum(ts: &TypeSpecifier) -> bool {
+        match ts {
+            TypeSpecifier::Enum(_, Some(_), _, _) => true,
+            TypeSpecifier::Struct(_, Some(_), _, _, _, _)
+            | TypeSpecifier::Union(_, Some(_), _, _, _, _) => true,
+            TypeSpecifier::Array(inner, _) | TypeSpecifier::Pointer(inner, _) => {
+                Self::type_spec_may_contain_enum(inner)
+            }
+            _ => false,
+        }
+    }
+
+    /// Collect enum constants from a type specifier in an expression context,
+    /// respecting `suppress_expr_enum_collection` (used when re-visiting a `for`
+    /// increment or pre-collected controlling expression).
+    #[inline]
+    pub(super) fn collect_expr_type_enums_scoped(&mut self, ts: &TypeSpecifier) {
+        if !self.suppress_expr_enum_collection && Self::type_spec_may_contain_enum(ts) {
+            self.collect_enum_constants_impl(ts, true);
+        }
+    }
+
+    fn collect_init_enums_scoped(&mut self, init: &crate::frontend::parser::ast::Initializer) {
+        match init {
+            crate::frontend::parser::ast::Initializer::Expr(e) => self.collect_expr_enums_scoped(e),
+            crate::frontend::parser::ast::Initializer::List(items) => {
+                for item in items {
+                    self.collect_init_enums_scoped(&item.init);
+                }
+            }
+        }
+    }
+
+    /// Collect enum constants defined inside any type-name appearing in `expr`
+    /// (e.g. `sizeof(enum { in = 1 })` in a `for` loop increment expression,
+    /// which precedes the loop body in source order).
+    pub(super) fn collect_expr_enums_scoped(&mut self, expr: &Expr) {
+        if self.suppress_expr_enum_collection {
+            return;
+        }
+        match expr {
+            Expr::Sizeof(arg, _) => match arg.as_ref() {
+                crate::frontend::parser::ast::SizeofArg::Type(ts) => self.collect_enum_constants_scoped(ts),
+                crate::frontend::parser::ast::SizeofArg::Expr(e) => self.collect_expr_enums_scoped(e),
+            },
+            Expr::Alignof(ts, _) | Expr::GnuAlignof(ts, _) => self.collect_enum_constants_scoped(ts),
+            Expr::AlignofExpr(e, _) | Expr::GnuAlignofExpr(e, _)
+            | Expr::UnaryOp(_, e, _) | Expr::PostfixOp(_, e, _)
+            | Expr::AddressOf(e, _) | Expr::Deref(e, _)
+            | Expr::MemberAccess(e, _, _) | Expr::PointerMemberAccess(e, _, _) => {
+                self.collect_expr_enums_scoped(e);
+            }
+            Expr::Cast(ts, e, _) => {
+                self.collect_enum_constants_scoped(ts);
+                self.collect_expr_enums_scoped(e);
+            }
+            Expr::CompoundLiteral(ts, init, _, _) => {
+                self.collect_enum_constants_scoped(ts);
+                self.collect_init_enums_scoped(init);
+            }
+            Expr::VaArg(e, ts, _) | Expr::ConvertVector(e, ts, _) => {
+                self.collect_expr_enums_scoped(e);
+                self.collect_enum_constants_scoped(ts);
+            }
+            Expr::BuiltinTypesCompatibleP(t1, t2, _, _) => {
+                self.collect_enum_constants_scoped(t1);
+                self.collect_enum_constants_scoped(t2);
+            }
+            Expr::BinaryOp(_, a, b, _) | Expr::Assign(a, b, _) | Expr::CompoundAssign(_, a, b, _)
+            | Expr::ArraySubscript(a, b, _) | Expr::Comma(a, b, _) | Expr::GnuConditional(a, b, _) => {
+                self.collect_expr_enums_scoped(a);
+                self.collect_expr_enums_scoped(b);
+            }
+            Expr::Conditional(a, b, c, _) => {
+                self.collect_expr_enums_scoped(a);
+                self.collect_expr_enums_scoped(b);
+                self.collect_expr_enums_scoped(c);
+            }
+            Expr::FunctionCall(callee, args, _) => {
+                self.collect_expr_enums_scoped(callee);
+                for a in args {
+                    self.collect_expr_enums_scoped(a);
+                }
+            }
+            Expr::GenericSelection(ctrl, assocs, _) => {
+                self.collect_expr_enums_scoped(ctrl);
+                for assoc in assocs {
+                    if let Some(ref ts) = assoc.type_spec {
+                        self.collect_enum_constants_scoped(ts);
+                    }
+                    self.collect_expr_enums_scoped(&assoc.expr);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Check if a TypeSpecifier refers to an enum type (directly or via typedef).

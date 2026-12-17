@@ -128,7 +128,8 @@ impl Lowerer {
                     let quals = ginfo.quals;
                     // Global variable: emit GlobalAddr to get its address
                     let addr = self.fresh_value();
-                    self.emit(Instruction::GlobalAddr { dest: addr, name: name.clone() });
+                    let sym = self.resolve_var_asm_label(name);
+                    self.emit(Instruction::GlobalAddr { dest: addr, name: sym });
                     Some(LValue::Address(addr, quals))
                 } else {
                     None
@@ -488,7 +489,8 @@ impl Lowerer {
                 }
                 if let Some(ginfo) = self.globals.get(name).cloned() {
                     let addr = self.fresh_value();
-                    self.emit(Instruction::GlobalAddr { dest: addr, name: name.clone() });
+                    let sym = self.resolve_var_asm_label(name);
+                    self.emit(Instruction::GlobalAddr { dest: addr, name: sym });
                     let is_inline_data = ginfo.is_array || ginfo.c_type.as_ref().is_some_and(|ct| ct.is_vector());
                     if is_inline_data {
                         return Operand::Value(addr);

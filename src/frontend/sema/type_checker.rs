@@ -890,10 +890,18 @@ impl<'a> ExprTypeChecker<'a> {
 
             // Memory/string builtins returning pointers
             "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset"
+            | "__builtin_memchr"
             | "__builtin_alloca" | "__builtin_alloca_with_align"
             | "__builtin_frame_address" | "__builtin_return_address"
             | "__builtin_thread_pointer" => {
                 Some(CType::Pointer(Box::new(CType::Void), AccessQuals::NONE))
+            }
+            "__builtin_strncat" | "__builtin_strdup" | "__builtin_strndup"
+            | "__builtin_stpcpy" => {
+                Some(CType::Pointer(Box::new(CType::Char), AccessQuals::NONE))
+            }
+            "__builtin_strcspn" | "__builtin_strspn" => {
+                Some(if crate::common::types::target_is_32bit() { CType::UInt } else { CType::ULong })
             }
 
             // Void-returning builtins

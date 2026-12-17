@@ -64,12 +64,16 @@ impl Lowerer {
 
             self.pop_scope();
         } else {
-            // No declarations: just lower statements without scope overhead.
+            // No declarations: push a lightweight type scope so inline enum/tag
+            // definitions (e.g. `sizeof(enum { K = 1 })`) do not leak out of `{ ... }`,
+            // without touching `func_state.scope_stack` / VLA / goto depth tracking.
+            self.push_type_scope();
             for item in &compound.items {
                 if let BlockItem::Statement(stmt) = item {
                     self.lower_stmt(stmt);
                 }
             }
+            self.pop_type_scope();
         }
 
         // Pop the local label scope if we pushed one

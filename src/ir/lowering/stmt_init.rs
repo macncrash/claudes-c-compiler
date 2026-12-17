@@ -24,7 +24,8 @@ use crate::ir::reexports::{
 use crate::common::types::AliasClass;
 use crate::common::types::{AccessQuals, AddressSpace, IrType, CType};
 use super::lower::Lowerer;
-use super::definitions::{GlobalInfo, DeclAnalysis, FuncSig};
+use super::definitions::{GlobalInfo, LocalInfo, DeclAnalysis, FuncSig};
+use super::global_init_helpers::{explicit_designator_chains, init_list_needs_chain_walk, InitObject};
 
 impl Lowerer {
     /// Handle extern declarations inside function bodies.
@@ -45,6 +46,32 @@ impl Lowerer {
         let is_func_decl = declarator.derived.iter().any(|d| matches!(d, DerivedDeclarator::Function(_, _)));
         if is_func_decl {
             return false; // Fall through to the function declaration handler
+        }
+
+        // `extern T x __asm__("label");` names the object by its linker symbol,
+        // not by `x`. Bind `x` in this scope to that symbol the way a static
+        // local is bound to its mangled name: the type comes from this
+        // declaration (the tag may be block-local) and every use emits a
+        // GlobalAddr of the label. Scoped, so the binding ends with the block
+        // and never reaches a file-scope object that happens to be named `x`.
+        if let Some(ref asm_label) = declarator.attrs.asm_register {
+            // Darwin asm labels spell the raw Mach-O symbol; the backend adds
+            // the `_` user-label prefix back (same rule as function labels).
+            let label = match asm_label.strip_prefix('_') {
+                Some(rest) if self.target.is_darwin() => rest.to_string(),
+                _ => asm_label.clone(),
+            };
+            let mut ext_da = self.analyze_declaration(&decl.type_spec, &declarator.derived);
+            let elem_size = ext_da.c_type.as_ref().map_or(0, |ct| ct.size());
+            if let Some(vs) = decl.resolve_vector_size(elem_size) {
+                ext_da.apply_vector_size(vs);
+            }
+            let is_const = self.base_is_const(&decl.type_spec, decl.is_const());
+            let mut local_info = LocalInfo::for_static(&ext_da, label, is_const);
+            self.mark_written_pointer_const(&mut local_info.var.c_type, &decl.type_spec, decl.is_const());
+            local_info.var.quals = decl.object_quals(declarator);
+            self.insert_local_scoped(declarator.name.clone(), local_info);
+            return true;
         }
 
         if !self.globals.contains_key(&declarator.name) {
@@ -528,6 +555,35 @@ impl Lowerer {
         self.emit(Instruction::Store { val, ptr: alloca, ty: da.var_ty , seg_override: AddressSpace::Default, volatile: false, alias: AliasClass::ANY });
     }
 
+    /// The initializer list of a local struct or array of structs, with
+    /// explicit designator chains where it needs them (see
+    /// explicit_designator_chains). None when the list is fine as written.
+    fn explicit_local_init_items(
+        &self,
+        items: &[InitializerItem],
+        da: &DeclAnalysis,
+        is_complex: bool,
+    ) -> Option<Vec<InitializerItem>> {
+        if is_complex || da.is_array_of_pointers || da.is_array_of_func_ptrs || da.struct_layout.is_none() {
+            return None;
+        }
+        if !(da.is_struct || da.is_array) || !init_list_needs_chain_walk(items) {
+            return None;
+        }
+        // Multi-dimensional local struct arrays are lowered by
+        // `lower_struct_array_init_recursive`, which only inspects the first
+        // index designator per item; match `explicit_global_init_items` and
+        // leave 2D+ arrays on their existing path.
+        if da.is_array && da.array_dim_strides.len() > 1 {
+            return None;
+        }
+        let c_type = da.c_type.as_ref()?;
+        if !matches!(c_type, CType::Struct(_) | CType::Union(_) | CType::Array(..)) {
+            return None;
+        }
+        explicit_designator_chains(self, items, &InitObject::Type(c_type.clone()))
+    }
+
     /// Lower `Initializer::List` for a local variable declaration.
     /// Dispatches to complex, struct, array, or scalar-with-braces handlers.
     pub(super) fn lower_local_init_list(
@@ -540,6 +596,10 @@ impl Lowerer {
         decl: &Declaration,
         declarator_name: &str,
     ) {
+        // An item that continues after a nested designator
+        // ([1].x[0].b = 5, 6) gets its explicit chain first.
+        let explicit = self.explicit_local_init_items(items, da, is_complex);
+        let items = explicit.as_deref().unwrap_or(items);
         if is_complex {
             self.lower_complex_init_list(items, alloca, decl);
         } else if da.is_struct {

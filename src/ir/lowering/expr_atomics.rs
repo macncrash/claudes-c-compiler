@@ -57,7 +57,7 @@ impl Lowerer {
                 let ordering = if is_sync {
                     AtomicOrdering::SeqCst
                 } else {
-                    Self::parse_ordering(&args[2])
+                    self.lower_ordering(&args[2])
                 };
                 let dest = self.fresh_value();
                 self.emit(Instruction::AtomicRmw { dest, op, ptr, val, ty: val_ty, ordering });
@@ -74,7 +74,7 @@ impl Lowerer {
                 let ordering = if is_sync {
                     AtomicOrdering::SeqCst
                 } else {
-                    Self::parse_ordering(&args[2])
+                    self.lower_ordering(&args[2])
                 };
                 let old_val = self.fresh_value();
                 self.emit(Instruction::AtomicRmw {
@@ -89,14 +89,14 @@ impl Lowerer {
         if name == "__atomic_exchange_n" && args.len() >= 3 {
             let ptr = self.lower_expr(&args[0]);
             let val = self.lower_expr(&args[1]);
-            let ordering = Self::parse_ordering(&args[2]);
+            let ordering = self.lower_ordering(&args[2]);
             return Some(Operand::Value(self.emit_atomic_xchg(ptr, val, val_ty, ordering)));
         }
         if name == "__atomic_exchange" && args.len() >= 4 {
             let ptr = self.lower_expr(&args[0]);
             let val_ptr_op = self.lower_expr(&args[1]);
             let ret_ptr_op = self.lower_expr(&args[2]);
-            let ordering = Self::parse_ordering(&args[3]);
+            let ordering = self.lower_ordering(&args[3]);
             let val = self.load_through_ptr(val_ptr_op, val_ty);
             let old_val = self.emit_atomic_xchg(ptr, Operand::Value(val), val_ty, ordering);
             self.store_through_ptr(ret_ptr_op, Operand::Value(old_val), val_ty);
@@ -107,29 +107,35 @@ impl Lowerer {
         if name == "__atomic_compare_exchange_n" && args.len() >= 6 {
             let ptr = self.lower_expr(&args[0]);
             let expected_ptr_op = self.lower_expr(&args[1]);
-            let expected = self.load_through_ptr(expected_ptr_op, val_ty);
             let desired = self.lower_expr(&args[2]);
+            self.lower_ignored_arg(&args[3]);
+            let success_ordering = self.lower_ordering(&args[4]);
+            let failure_ordering = self.lower_ordering(&args[5]);
+            let expected = self.load_through_ptr(expected_ptr_op, val_ty);
             return Some(self.emit_cmpxchg_with_writeback(
                 ptr, expected_ptr_op, expected, desired, val_ty,
-                Self::parse_ordering(&args[4]), Self::parse_ordering(&args[5]),
+                success_ordering, failure_ordering,
             ));
         }
         if name == "__atomic_compare_exchange" && args.len() >= 6 {
             let ptr = self.lower_expr(&args[0]);
             let expected_ptr_op = self.lower_expr(&args[1]);
             let desired_ptr_op = self.lower_expr(&args[2]);
+            self.lower_ignored_arg(&args[3]);
+            let success_ordering = self.lower_ordering(&args[4]);
+            let failure_ordering = self.lower_ordering(&args[5]);
             let expected = self.load_through_ptr(expected_ptr_op, val_ty);
             let desired = self.load_through_ptr(desired_ptr_op, val_ty);
             return Some(self.emit_cmpxchg_with_writeback(
                 ptr, expected_ptr_op, expected, Operand::Value(desired), val_ty,
-                Self::parse_ordering(&args[4]), Self::parse_ordering(&args[5]),
+                success_ordering, failure_ordering,
             ));
         }
 
         // --- Load ---
         if name == "__atomic_load_n" && args.len() >= 2 {
             let ptr = self.lower_expr(&args[0]);
-            let ordering = Self::parse_ordering(&args[1]);
+            let ordering = self.lower_ordering(&args[1]);
             let dest = self.fresh_value();
             self.emit(Instruction::AtomicLoad { dest, ptr, ty: val_ty, ordering });
             return Some(Operand::Value(dest));
@@ -137,7 +143,7 @@ impl Lowerer {
         if name == "__atomic_load" && args.len() >= 3 {
             let ptr = self.lower_expr(&args[0]);
             let ret_ptr = self.lower_expr(&args[1]);
-            let ordering = Self::parse_ordering(&args[2]);
+            let ordering = self.lower_ordering(&args[2]);
             let loaded = self.fresh_value();
             self.emit(Instruction::AtomicLoad { dest: loaded, ptr, ty: val_ty, ordering });
             self.store_through_ptr(ret_ptr, Operand::Value(loaded), val_ty);
@@ -148,14 +154,14 @@ impl Lowerer {
         if name == "__atomic_store_n" && args.len() >= 3 {
             let ptr = self.lower_expr(&args[0]);
             let val = self.lower_expr(&args[1]);
-            let ordering = Self::parse_ordering(&args[2]);
+            let ordering = self.lower_ordering(&args[2]);
             self.emit(Instruction::AtomicStore { ptr, val, ty: val_ty, ordering });
             return Some(Operand::Const(IrConst::I64(0)));
         }
         if name == "__atomic_store" && args.len() >= 3 {
             let ptr = self.lower_expr(&args[0]);
             let val_ptr = self.lower_expr(&args[1]);
-            let ordering = Self::parse_ordering(&args[2]);
+            let ordering = self.lower_ordering(&args[2]);
             let loaded = self.load_through_ptr(val_ptr, val_ty);
             self.emit(Instruction::AtomicStore { ptr, val: Operand::Value(loaded), ty: val_ty, ordering });
             return Some(Operand::Const(IrConst::I64(0)));
@@ -164,7 +170,7 @@ impl Lowerer {
         // --- Test-and-set / clear ---
         if name == "__atomic_test_and_set" && args.len() >= 2 {
             let ptr = self.lower_expr(&args[0]);
-            let ordering = Self::parse_ordering(&args[1]);
+            let ordering = self.lower_ordering(&args[1]);
             let dest = self.fresh_value();
             self.emit(Instruction::AtomicRmw {
                 dest, op: AtomicRmwOp::TestAndSet,
@@ -174,7 +180,7 @@ impl Lowerer {
         }
         if name == "__atomic_clear" && args.len() >= 2 {
             let ptr = self.lower_expr(&args[0]);
-            let ordering = Self::parse_ordering(&args[1]);
+            let ordering = self.lower_ordering(&args[1]);
             self.emit(Instruction::AtomicStore {
                 ptr, val: Operand::Const(IrConst::I8(0)), ty: IrType::I8, ordering,
             });
@@ -221,7 +227,7 @@ impl Lowerer {
             return Some(Operand::Const(IrConst::I64(0)));
         }
         if name == "__atomic_thread_fence" || name == "__atomic_signal_fence" {
-            let ordering = if !args.is_empty() { Self::parse_ordering(&args[0]) } else { AtomicOrdering::SeqCst };
+            let ordering = if !args.is_empty() { self.lower_ordering(&args[0]) } else { AtomicOrdering::SeqCst };
             self.emit(Instruction::Fence { ordering });
             return Some(Operand::Const(IrConst::I64(0)));
         }
@@ -238,17 +244,45 @@ impl Lowerer {
     // Atomic helpers
     // -----------------------------------------------------------------------
 
+    /// Map a memory ordering value (__ATOMIC_RELAXED .. __ATOMIC_SEQ_CST) to an ordering.
+    fn ordering_from_value(v: i64) -> AtomicOrdering {
+        match v as i32 {
+            0 => AtomicOrdering::Relaxed,
+            1 | 2 => AtomicOrdering::Acquire, // consume maps to acquire
+            3 => AtomicOrdering::Release,
+            4 => AtomicOrdering::AcqRel,
+            _ => AtomicOrdering::SeqCst,
+        }
+    }
+
     /// Parse a memory ordering constant from an expression.
     pub(super) fn parse_ordering(arg: &Expr) -> AtomicOrdering {
         match arg {
-            Expr::IntLiteral(v, _) => match *v as i32 {
-                0 => AtomicOrdering::Relaxed,
-                1 | 2 => AtomicOrdering::Acquire, // consume maps to acquire
-                3 => AtomicOrdering::Release,
-                4 => AtomicOrdering::AcqRel,
-                _ => AtomicOrdering::SeqCst,
-            },
+            Expr::IntLiteral(v, _) => Self::ordering_from_value(*v),
             _ => AtomicOrdering::SeqCst,
+        }
+    }
+
+    /// Evaluate a memory ordering argument of an __atomic_* builtin.
+    ///
+    /// An integer literal selects the ordering directly, as before. Anything
+    /// else (a variable, a call such as `next_order()`, a conditional) is
+    /// lowered so its side effects happen exactly once, and the operation
+    /// conservatively uses SeqCst, which is at least as strong as any ordering
+    /// the runtime value could name.
+    fn lower_ordering(&mut self, arg: &Expr) -> AtomicOrdering {
+        if let Expr::IntLiteral(..) = arg {
+            return Self::parse_ordering(arg);
+        }
+        let _ = self.lower_expr(arg);
+        AtomicOrdering::SeqCst
+    }
+
+    /// Evaluate an argument whose value the lowering does not use (the `weak`
+    /// flag of compare-exchange) for its side effects only.
+    fn lower_ignored_arg(&mut self, arg: &Expr) {
+        if !matches!(arg, Expr::IntLiteral(..)) {
+            let _ = self.lower_expr(arg);
         }
     }
 

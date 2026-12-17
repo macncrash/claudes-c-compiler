@@ -311,9 +311,13 @@ impl FunctionBuildState {
     /// Insert a local variable, tracking the change in the current scope frame.
     pub fn insert_local_scoped(&mut self, name: String, info: LocalInfo) {
         if let Some(frame) = self.scope_stack.last_mut() {
+            let already_tracked = frame.locals_added.contains(&name)
+                || frame.locals_shadowed.iter().any(|(k, _)| k == &name);
             if let Some(prev) = self.locals.remove(&name) {
-                frame.locals_shadowed.push((name.clone(), prev));
-            } else {
+                if !already_tracked {
+                    frame.locals_shadowed.push((name.clone(), prev));
+                }
+            } else if !already_tracked {
                 frame.locals_added.push(name.clone());
             }
         }
@@ -349,7 +353,11 @@ impl FunctionBuildState {
     pub fn shadow_local_for_scope(&mut self, name: &str) {
         if let Some(prev_local) = self.locals.remove(name) {
             if let Some(frame) = self.scope_stack.last_mut() {
-                frame.locals_shadowed.push((name.to_string(), prev_local));
+                let already_tracked = frame.locals_added.iter().any(|k| k == name)
+                    || frame.locals_shadowed.iter().any(|(k, _)| k == name);
+                if !already_tracked {
+                    frame.locals_shadowed.push((name.to_string(), prev_local));
+                }
             }
         }
     }

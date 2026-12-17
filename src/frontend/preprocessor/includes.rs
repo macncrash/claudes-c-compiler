@@ -164,11 +164,11 @@ fn extract_identifier(s: &str) -> Option<String> {
         return Some(String::new());
     }
     let bytes = s.as_bytes();
-    if !super::utils::is_ident_start(bytes[0] as char) {
+    if !super::utils::is_ident_start_at(bytes, 0) {
         return None;
     }
     let mut end = 1;
-    while end < bytes.len() && super::utils::is_ident_cont(bytes[end] as char) {
+    while end < bytes.len() && super::utils::is_ident_cont_at(bytes, end) {
         end += 1;
     }
     Some(s[..end].to_string())

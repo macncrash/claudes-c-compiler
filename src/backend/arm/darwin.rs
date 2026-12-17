@@ -63,12 +63,11 @@ impl State {
         if !self.tls_vars.is_empty() {
             emit(out, ".section __DATA,__thread_vars,thread_local_variables");
             for name in &self.tls_vars {
-                let sym = macho_sym(name);
                 emit(out, ".p2align 3");
-                emit(out, &format!("{}:", sym));
+                emit(out, &format!("{}:", macho_sym(name)));
                 emit(out, "    .quad __tlv_bootstrap");
                 emit(out, "    .quad 0");
-                emit(out, &format!("    .quad {}$tlv$init", sym));
+                emit(out, &format!("    .quad {}", macho_sym_suffixed(name, "$tlv$init")));
             }
         }
         if !self.destructors.is_empty() {
@@ -140,20 +139,36 @@ fn label_name(t: &str) -> Option<&str> {
     }
 }
 
+/// Non-ASCII characters count as symbol characters: C identifiers may hold
+/// them (`int привет;`), and nothing else in the assembly text outside string
+/// literals does.
 fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '.' || c == '$'
+    c.is_ascii_alphabetic() || c == '_' || c == '.' || c == '$' || !c.is_ascii()
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'
+    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$' || !c.is_ascii()
 }
 
 /// Mach-O spelling of a symbol: `.Lfoo` -> `Lfoo`, `foo` -> `_foo`.
 fn macho_sym(name: &str) -> String {
-    if let Some(rest) = name.strip_prefix(".L") {
-        format!("L{}", rest)
+    macho_sym_suffixed(name, "")
+}
+
+/// Mach-O spelling of a symbol with `suffix` appended to its name
+/// (`x` + `$tlv$init` -> `_x$tlv$init`). A name with non-ASCII characters is
+/// quoted, suffix included, as the LLVM assembler requires and as clang
+/// writes it: `привет` -> `"_привет"`. Relocation operators go after the
+/// closing quote (`"_привет"@PAGE`).
+fn macho_sym_suffixed(name: &str, suffix: &str) -> String {
+    let (prefix, base) = match name.strip_prefix(".L") {
+        Some(rest) => ("L", rest),
+        None => ("_", name),
+    };
+    if name.is_ascii() {
+        format!("{}{}{}", prefix, base, suffix)
     } else {
-        format!("_{}", name)
+        format!("\"{}{}{}\"", prefix, base, suffix)
     }
 }
 
@@ -213,10 +228,11 @@ fn translate_line(line: &str, syms: &SymbolInfo, state: &mut State, out: &mut St
         return;
     }
     if let Some(name) = label_name(t) {
-        out.push_str(&macho_sym(name));
         if state.section == SectionKind::ThreadLocal {
-            out.push_str("$tlv$init");
+            out.push_str(&macho_sym_suffixed(name, "$tlv$init"));
             state.tls_vars.push(name.to_string());
+        } else {
+            out.push_str(&macho_sym(name));
         }
         out.push_str(":\n");
         return;

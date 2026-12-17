@@ -157,24 +157,32 @@ impl Lowerer {
             Expr::GnuConditional(cond, else_expr, _) => {
                 self.lower_gnu_conditional(cond, else_expr)
             }
-            Expr::Cast(ref target_type, inner, _) => self.lower_cast(target_type, inner),
+            Expr::Cast(ref target_type, inner, _) => {
+                self.collect_expr_type_enums_scoped(target_type);
+                self.lower_cast(target_type, inner)
+            }
             Expr::CompoundLiteral(ref type_spec, ref init, _, _) => {
+                self.collect_expr_type_enums_scoped(type_spec);
                 self.lower_compound_literal(type_spec, init)
             }
             Expr::Sizeof(arg, _) => self.lower_sizeof(arg),
             Expr::Alignof(ref type_spec, _) => {
+                self.collect_expr_type_enums_scoped(type_spec);
                 let align = self.alignof_type(type_spec);
                 Operand::Const(IrConst::I64(align as i64))
             }
             Expr::AlignofExpr(ref inner_expr, _) => {
+                self.collect_expr_enums_scoped(inner_expr);
                 let align = self.alignof_expr(inner_expr);
                 Operand::Const(IrConst::I64(align as i64))
             }
             Expr::GnuAlignof(ref type_spec, _) => {
+                self.collect_expr_type_enums_scoped(type_spec);
                 let align = self.preferred_alignof_type(type_spec);
                 Operand::Const(IrConst::I64(align as i64))
             }
             Expr::GnuAlignofExpr(ref inner_expr, _) => {
+                self.collect_expr_enums_scoped(inner_expr);
                 let align = self.preferred_alignof_expr(inner_expr);
                 Operand::Const(IrConst::I64(align as i64))
             }
@@ -204,6 +212,8 @@ impl Lowerer {
                 Operand::Value(dest)
             }
             Expr::BuiltinTypesCompatibleP(ref type1, ref type2, base_const, _) => {
+                self.collect_expr_type_enums_scoped(type1);
+                self.collect_expr_type_enums_scoped(type2);
                 let result = self.eval_types_compatible(expr, type1, type2, *base_const);
                 Operand::Const(IrConst::I64(result as i64))
             }
@@ -355,7 +365,7 @@ impl Lowerer {
             if let Some(ref reg_name) = ginfo.asm_register {
                 return self.read_global_register(reg_name, ginfo.ty);
             }
-            return self.load_global_var(name.to_string(), &ginfo, self.alias_class(expr));
+            return self.load_global_var(self.resolve_var_asm_label(name), &ginfo, self.alias_class(expr));
         }
         if let Some(val) = self.sema_enum_constant(name, expr) {
             return Operand::Const(val);

@@ -52,10 +52,48 @@ impl Lowerer {
         struct_layout: &Option<RcLayout>,
         array_dim_strides: &[usize],
     ) -> GlobalInit {
+        // An item that continues after a nested designator
+        // ([1].x[0].b = 5, 6) gets its explicit chain first.
+        let explicit = match init {
+            Initializer::List(items) => self
+                .explicit_global_init_items(items, is_array, elem_size, total_size, struct_layout, array_dim_strides)
+                .map(Initializer::List),
+            Initializer::Expr(_) => None,
+        };
+        let init = explicit.as_ref().unwrap_or(init);
         self.static_init_depth += 1;
         let init = self.lower_global_init_uncached(init, type_spec, base_ty, is_array, elem_size, total_size, struct_layout, array_dim_strides);
         self.static_init_depth -= 1;
         init
+    }
+
+    /// The initializer list of a struct, or of a one-dimensional array of
+    /// structs, with explicit designator chains where it needs them (see
+    /// explicit_designator_chains). None when the list is fine as written.
+    fn explicit_global_init_items(
+        &self,
+        items: &[InitializerItem],
+        is_array: bool,
+        elem_size: usize,
+        total_size: usize,
+        struct_layout: &Option<RcLayout>,
+        array_dim_strides: &[usize],
+    ) -> Option<Vec<InitializerItem>> {
+        let layout = struct_layout.as_ref()?;
+        if !h::init_list_needs_global_chain_walk(items) {
+            return None;
+        }
+        let record = h::InitObject::Record(layout.clone());
+        let root = if is_array {
+            if array_dim_strides.len() > 1 || elem_size == 0 || elem_size != layout.size {
+                return None;
+            }
+            let count = if total_size >= elem_size { Some(total_size / elem_size) } else { None };
+            h::InitObject::Array(Box::new(record), count)
+        } else {
+            record
+        };
+        h::explicit_global_designator_chains(self, items, &root)
     }
 
     #[allow(clippy::too_many_arguments)]

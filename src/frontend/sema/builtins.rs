@@ -92,6 +92,13 @@ static BUILTIN_MAP: LazyLock<FxHashMap<&'static str, BuiltinInfo>> = LazyLock::n
     m.insert("__builtin_strcmp", BuiltinInfo::simple("strcmp"));
     m.insert("__builtin_strncmp", BuiltinInfo::simple("strncmp"));
     m.insert("__builtin_strcat", BuiltinInfo::simple("strcat"));
+    m.insert("__builtin_strncat", BuiltinInfo::simple("strncat"));
+    m.insert("__builtin_strdup", BuiltinInfo::simple("strdup"));
+    m.insert("__builtin_strndup", BuiltinInfo::simple("strndup"));
+    m.insert("__builtin_stpcpy", BuiltinInfo::simple("stpcpy"));
+    m.insert("__builtin_memchr", BuiltinInfo::simple("memchr"));
+    m.insert("__builtin_strcspn", BuiltinInfo::simple("strcspn"));
+    m.insert("__builtin_strspn", BuiltinInfo::simple("strspn"));
     m.insert("__builtin_strchr", BuiltinInfo::simple("strchr"));
     m.insert("__builtin_strrchr", BuiltinInfo::simple("strrchr"));
     m.insert("__builtin_strstr", BuiltinInfo::simple("strstr"));
