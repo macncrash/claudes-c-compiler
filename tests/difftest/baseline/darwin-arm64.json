@@ -1,8 +1,8 @@
 {
  "meta": {
   "platform": "darwin-arm64",
-  "date": "2026-12-06",
-  "ccc_rev": "b4339436",
+  "date": "2026-12-17",
+  "ccc_rev": "3707f1e7",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -1439,6 +1439,9 @@
    "status": "pass"
   },
   "cases/upper_half_extends": {
+   "status": "pass"
+  },
+  "cases/utf8_scopes_atomics_designator_chain": {
    "status": "pass"
   },
   "cases/value_ranges": {
@@ -6109,7 +6112,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16dd7708f 0x16dd7708f 0x16dd7708f 0x16dd7708f'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16f70f04f 0x16f70f04f 0x16f70f04f 0x16f70f04f'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
@@ -7140,8 +7143,7 @@
    "status": "pass"
   },
   "tinycc-tests2/117_builtins": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+   "status": "pass"
   },
   "tinycc-tests2/118_switch": {
    "status": "pass"
@@ -7184,8 +7186,7 @@
    "detail": "link: Undefined symbols for architecture arm64:"
   },
   "tinycc-tests2/129_scopes": {
-   "status": "link_error",
-   "detail": "ccc: error: linker failed (clang): Undefined symbols for architecture arm64:"
+   "status": "pass"
   },
   "tinycc-tests2/12_hashdefine": {
    "status": "pass"
@@ -7267,12 +7268,10 @@
    "detail": "compile: tests/difftest/suites/tinycc-tests2/150_return_qualifiers.c:12:5: error: conflicting types for 'const_return'"
   },
   "tinycc-tests2/151_atomic_header": {
-   "status": "wrong_output",
-   "detail": "line 1: expected '1 1 1 42 8', got '1 1 0 42 8'"
+   "status": "pass"
   },
   "tinycc-tests2/152_designator_chain": {
-   "status": "wrong_output",
-   "detail": "line 1: expected 'g 2: 0,0 0,0 0,0 0,5 6,7 0,0', got 'g 2: 0,0 0,0 0,0 6,7 0,0 0,0'"
+   "status": "pass"
   },
   "tinycc-tests2/153_large_struct_args": {
    "status": "pass"
@@ -7457,8 +7456,7 @@
    "status": "pass"
   },
   "tinycc-tests2/83_utf8_in_identifiers": {
-   "status": "compile_error",
-   "detail": "83_utf8_in_identifiers.c:4:10: error: expected ';' after declaration before 'vre'"
+   "status": "pass"
   },
   "tinycc-tests2/84_hex-float": {
    "status": "pass"
@@ -7500,7 +7498,7 @@
   },
   "tinycc-tests2/95_bitfields_ms": {
    "status": "wrong_output",
-   "detail": "line 58: expected 'bits in use : 00001F1F0000001F000003FF', got 'bits in use : 001F1F0000001F000003FF'"
+   "detail": "line 76: expected 'bits in use : 000000700000000000FFFFFFFFFFFFFF', got 'bits in use : 000000000000007000FFFFFFFFFFFFFF'"
   },
   "tinycc-tests2/96_nodata_wanted": {
    "status": "ref_fail",
