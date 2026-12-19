@@ -382,7 +382,7 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         } else { encode_fp_arith(operands, 0b0011) },
         "fmul" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
             if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
-                encode_neon_float_elem(operands, 1, 0b1001)
+                encode_neon_float_elem(operands, 0, 0b1001)
             } else {
                 encode_neon_float_three_same(operands, 1, 0, 0b11011)
             }

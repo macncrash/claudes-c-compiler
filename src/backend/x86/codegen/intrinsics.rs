@@ -135,7 +135,8 @@ impl X86Codegen {
 
     pub(super) fn emit_intrinsic_impl(&mut self, dest: &Option<Value>, op: &IntrinsicOp, dest_ptr: &Option<Value>, args: &[Operand]) {
         match op {
-            IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. } => unreachable!("VecOp/VecLoad2 is only lowered for AArch64"),
+            IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. }
+            | IntrinsicOp::VecGatherPair4 { .. } | IntrinsicOp::VecGather4 { .. } => unreachable!("VecOp/VecLoad2/VecGather is only lowered for AArch64"),
             IntrinsicOp::Lfence => { self.state.emit("    lfence"); }
             IntrinsicOp::Mfence => { self.state.emit("    mfence"); }
             IntrinsicOp::Sfence => { self.state.emit("    sfence"); }

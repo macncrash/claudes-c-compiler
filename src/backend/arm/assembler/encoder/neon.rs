@@ -1644,7 +1644,7 @@ pub(crate) fn encode_neon_float_elem(operands: &[Operand], u_bit: u32, opcode: u
         (index & 1, 0u32, (rm >> 4) & 1)
     };
     let rm_enc = rm & 0x1F;
-    let word = (q << 30) | (u_bit << 29) | (0b01111 << 24) | (sz << 22)
+    let word = (q << 30) | (u_bit << 29) | (0b01111 << 24) | ((0b10 | sz) << 22)
         | (l << 21) | (m_bit << 20) | (rm_enc << 16) | (opcode << 12)
         | (h << 11) | (rn << 5) | rd;
     Ok(EncodeResult::Word(word))

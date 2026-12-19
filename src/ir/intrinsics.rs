@@ -202,6 +202,21 @@ pub enum IntrinsicOp {
     /// contiguous bytes from `args[1]` (a pointer) into two `bytes`-byte
     /// vector destinations: even lanes into `dest_ptr`, odd lanes into `args[0]`.
     VecLoad2 { elem: VecElem, bytes: u8 },
+    /// Gather 4 `(elem, elem)` pairs from 4 arbitrary pointers into two
+    /// 16-byte vector destinations (AArch64 NEON, `elem == VecElem::F32`,
+    /// `bytes == 16`):
+    /// - `dest_ptr`: `Some(even_alloca)` -> `[p0[0], p1[0], p2[0], p3[0]]`
+    /// - `args[0]`: `Operand::Value(odd_alloca)` -> `[p0[1], p1[1], p2[1], p3[1]]`
+    /// - `args[1..5]`: `[p0, p1, p2, p3]`, each pointing to 2 contiguous elems
+    /// - `dest`: `None`
+    VecGatherPair4 { elem: VecElem, bytes: u8 },
+    /// Gather 4 scalar `elem` values from 4 arbitrary pointers into one
+    /// 16-byte vector destination (AArch64 NEON, `elem == VecElem::F32`,
+    /// `bytes == 16`):
+    /// - `dest_ptr`: `Some(vec_alloca)` -> `[p0[0], p1[0], p2[0], p3[0]]`
+    /// - `args[0..4]`: `[p0, p1, p2, p3]`, each pointing to one elem
+    /// - `dest`: `None`
+    VecGather4 { elem: VecElem, bytes: u8 },
 }
 
 /// The operation of an [`IntrinsicOp::VecOp`].
@@ -222,6 +237,12 @@ pub enum VecOpKind {
     /// IntrinsicOp::Fma, on integer lanes (8 to 32 bits) the exact
     /// multiply-accumulate; splat bit 4 broadcasts args[2].
     Fma { neg_product: bool, neg_addend: bool },
+    /// Element-wise square root (float lanes; AArch64 `fsqrt`). Unary:
+    /// args[0] is the operand pointer, or the scalar if `splat & 1`.
+    Sqrt,
+    /// Broadcast the scalar args[0] into every lane of dest_ptr. Unary,
+    /// with `splat: 1`.
+    Splat,
 }
 
 /// Which lanes a [`VecOpKind::Permute`] takes.

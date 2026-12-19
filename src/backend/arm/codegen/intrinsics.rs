@@ -25,6 +25,10 @@ pub(super) struct VecSpillPlan {
     pub(super) at_block_start: FxHashMap<u32, u32>,
 }
 
+/// Operands of a `VecGatherPair4` or `VecGather4`: (vector size in bytes,
+/// destination vector allocas written whole, pointer operands).
+type VecGatherParts<'a> = (u8, [Option<u32>; 2], &'a [Operand]);
+
 impl ArmCodegen {
     pub(super) fn emit_neon_binary_128(&mut self, dest_ptr: &Value, args: &[Operand], neon_inst: &str) {
         // Load first 128-bit operand pointer into x0, then load q0
@@ -205,6 +209,26 @@ impl ArmCodegen {
                         }
                     }
                 }
+                // A gather writes its destinations whole; its pointer
+                // operands are addresses to load from (a candidate there
+                // escapes).
+                _ if Self::vec_gather_parts(inst).is_some() => {
+                    let Some((bytes, dests, ptrs)) = Self::vec_gather_parts(inst) else { continue };
+                    for d in dests.into_iter().flatten() {
+                        if lanes.contains_key(&d) {
+                            if whole(&lanes, &size_of, d, bytes as i64) {
+                                vec_used.insert(lanes[&d].0);
+                            } else {
+                                reject(d);
+                            }
+                        }
+                    }
+                    for p in ptrs {
+                        if let Operand::Value(v) = p {
+                            reject(v.0);
+                        }
+                    }
+                }
                 Instruction::Memcpy { dest, src, size } => {
                     for p in [dest.0, src.0] {
                         if lanes.contains_key(&p) && !whole(&lanes, &size_of, p, *size as i64) {
@@ -314,13 +338,18 @@ impl ArmCodegen {
                             regs: &FxHashMap<u32, u8>, fresh: &FxHashSet<usize>) -> VecSpillPlan {
         let bit = |id: u32| lanes.get(&id).and_then(|l| regs.get(&l.0)).map_or(0u32, |&r| 1 << r);
         let key = |inst: &Instruction| inst as *const Instruction as usize;
+        // The variables a gather writes (whole, reading none).
+        let gathered = |inst: &Instruction| -> u32 {
+            Self::vec_gather_parts(inst)
+                .map_or(0, |(_, dests, _)| dests.into_iter().flatten().fold(0, |m, d| m | bit(d)))
+        };
         // The variables an instruction writes, in whole or in part.
         let writes = |inst: &Instruction| -> u32 {
             match inst {
                 Instruction::Store { ptr, .. } => bit(ptr.0),
                 Instruction::Intrinsic { op: IntrinsicOp::VecOp { .. }, dest_ptr, .. } => dest_ptr.map_or(0, |d| bit(d.0)),
                 Instruction::Memcpy { dest, .. } => bit(dest.0),
-                _ => 0,
+                _ => gathered(inst),
             }
         };
         // (uses, defs) of one instruction.
@@ -337,7 +366,7 @@ impl ArmCodegen {
                 Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. } => {
                     (info.args.iter().fold(0, |m, a| m | if let Operand::Value(v) = a { bit(v.0) } else { 0 }), 0)
                 }
-                _ => (0, 0),
+                _ => (0, gathered(inst)),
             }
         };
         let live = Self::live_after_clobbers(func, effect, &[]).1;
@@ -837,26 +866,36 @@ impl ArmCodegen {
         for block in &func.blocks {
             let insts = &block.instructions;
             for (p, inst) in insts.iter().enumerate() {
-                let Instruction::Intrinsic { op: IntrinsicOp::VecOp { .. }, dest_ptr: Some(t), .. } = inst else { continue };
-                // Producer and copy are its only two uses.
-                if !temps.contains_key(&t.0) || use_count.get(&t.0) != Some(&2) {
-                    continue;
-                }
-                let Some(q) = (p + 1..insts.len()).find(|&q| insts[q].used_values().contains(&t.0)) else { continue };
-                let Instruction::Memcpy { dest: v, src, .. } = &insts[q] else { continue };
-                let Some(reg) = vars.get(&v.0).copied() else { continue };
-                if src != t {
-                    continue;
-                }
-                let touches = |i: &Instruction| {
-                    let mut hit = false;
-                    i.for_each_used_value(|id| hit |= reg_of(id) == Some(reg));
-                    hit || i.dest().is_some_and(|d| reg_of(d.0) == Some(reg))
+                // What it produces: a VecOp's result, or a gather's one or
+                // two (which need no particular registers, unlike ld2's).
+                let produced = match inst {
+                    Instruction::Intrinsic { op: IntrinsicOp::VecOp { .. }, dest_ptr: Some(t), .. } => [Some(t.0), None],
+                    _ => match Self::vec_gather_parts(inst) {
+                        Some((_, dests, _)) if dests[0] != dests[1] => dests,
+                        _ => continue,
+                    },
                 };
-                if insts[p + 1..q].iter().any(touches) {
-                    continue;
+                for t in produced.into_iter().flatten() {
+                    // Producer and copy are its only two uses.
+                    if !temps.contains_key(&t) || use_count.get(&t) != Some(&2) {
+                        continue;
+                    }
+                    let Some(q) = (p + 1..insts.len()).find(|&q| insts[q].used_values().contains(&t)) else { continue };
+                    let Instruction::Memcpy { dest: v, src, .. } = &insts[q] else { continue };
+                    let Some(reg) = vars.get(&v.0).copied() else { continue };
+                    if src.0 != t {
+                        continue;
+                    }
+                    let touches = |i: &Instruction| {
+                        let mut hit = false;
+                        i.for_each_used_value(|id| hit |= reg_of(id) == Some(reg));
+                        hit || i.dest().is_some_and(|d| reg_of(d.0) == Some(reg))
+                    };
+                    if insts[p + 1..q].iter().any(touches) {
+                        continue;
+                    }
+                    temps.insert(t, reg);
                 }
-                temps.insert(t.0, reg);
             }
         }
     }
@@ -1214,6 +1253,22 @@ impl ArmCodegen {
                         }
                     }
                     Instruction::InlineAsm { .. } => return (FxHashMap::default(), FxHashMap::default()),
+                    // A gather writes its destinations whole, like a VecOp
+                    // (into any registers: uzp1/uzp2 and lane loads need no
+                    // consecutive pair); its pointer operands are addresses.
+                    _ if Self::vec_gather_parts(inst).is_some() => {
+                        if let Some((bytes, dests, ptrs)) = Self::vec_gather_parts(inst) {
+                            for d in dests.into_iter().flatten() {
+                                let whole = alloca_sizes.get(&d) == Some(&(bytes as usize));
+                                kinds.push((d, if whole { 0 } else { 2 }));
+                            }
+                            for p in ptrs {
+                                if let Operand::Value(v) = p {
+                                    kinds.push((v.0, 2));
+                                }
+                            }
+                        }
+                    }
                     other => other.for_each_used_value(|id| kinds.push((id, 2))),
                 }
                 for (id, kind) in kinds {
@@ -1320,14 +1375,36 @@ impl ArmCodegen {
         }
     }
 
+    /// The operands of a VecGatherPair4 or VecGather4: (vector size, the
+    /// vector destinations it writes whole, its pointer operands).
+    fn vec_gather_parts(inst: &Instruction) -> Option<VecGatherParts<'_>> {
+        let Instruction::Intrinsic { op, dest_ptr, args, .. } = inst else { return None };
+        match op {
+            IntrinsicOp::VecGatherPair4 { bytes, .. } => {
+                let odd = match args.first() {
+                    Some(Operand::Value(v)) => Some(v.0),
+                    _ => None,
+                };
+                Some((*bytes, [dest_ptr.map(|d| d.0), odd], args.get(1..).unwrap_or(&[])))
+            }
+            IntrinsicOp::VecGather4 { bytes, .. } => Some((*bytes, [dest_ptr.map(|d| d.0), None], &args[..])),
+            _ => None,
+        }
+    }
+
     /// Whether an instruction may clobber v16-v31, which hold vector
     /// temporaries and variables: calls, inline asm, other intrinsics,
     /// va_* and atomics, and F128/I128 arithmetic (soft-float and 128-bit
-    /// division call out).
+    /// division call out). Not the vector ops and gathers, nor the scalar
+    /// float intrinsics, which use only v0-v3 and their operands' own
+    /// registers: a vector accumulator stays in its register across them.
     pub(super) fn clobbers_vec_regs(inst: &Instruction) -> bool {
         let wide = |ty: &IrType| matches!(ty, IrType::F128 | IrType::I128 | IrType::U128);
         match inst {
-            Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. }),
+            Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. }
+                | IntrinsicOp::VecGatherPair4 { .. } | IntrinsicOp::VecGather4 { .. }
+                | IntrinsicOp::SqrtF32 | IntrinsicOp::SqrtF64 | IntrinsicOp::FabsF32 | IntrinsicOp::FabsF64
+                | IntrinsicOp::Fma { .. }),
             Instruction::Load { ty, .. } | Instruction::Store { ty, .. }
             | Instruction::BinOp { ty, .. } | Instruction::UnaryOp { ty, .. }
             | Instruction::Cmp { ty, .. } | Instruction::Select { ty, .. } => wide(ty),
@@ -1403,6 +1480,10 @@ impl ArmCodegen {
                         continue;
                     }
                     let Some(bits) = Self::splat_bits(c, *elem) else { continue };
+                    // (Nor a Splat that builds its constant in one instruction.)
+                    if matches!(op, VecOpKind::Splat) && Self::splat_is_one_insn(bits, *elem) {
+                        continue;
+                    }
                     match counts.iter_mut().find(|(k, e, b, _)| e == elem && b == bytes && Self::splat_bits(k, *e) == Some(bits)) {
                         Some(entry) => entry.3 += 1,
                         None => counts.push((*c, *elem, *bytes, 1)),
@@ -1439,8 +1520,60 @@ impl ArmCodegen {
         }
     }
 
+    /// The `#imm` of `fmov vN.<T>, #imm` for the bits of a float lane, if
+    /// they fit its 8-bit form: ±(16..=31)/16 × 2^(-3..=4), which covers
+    /// 0.5, 1.0, 2.0 and the like.
+    fn vec_fmov_imm(bits: u64, elem: VecElem) -> Option<String> {
+        // The built-in ARM64 assembler (used on Linux) does not yet encode
+        // `fmov vN.<T>, #imm`; host clang on Darwin handles it.
+        if !crate::common::types::target_is_darwin() {
+            return None;
+        }
+        match elem {
+            VecElem::F32 => {
+                let exp = ((bits >> 23) & 0xff) as i64 - 127;
+                ((-3..=4).contains(&exp) && bits & 0x7_ffff == 0).then(|| format!("{:?}", f32::from_bits(bits as u32)))
+            }
+            VecElem::F64 => {
+                let exp = ((bits >> 52) & 0x7ff) as i64 - 1023;
+                ((-3..=4).contains(&exp) && bits & 0xffff_ffff_ffff == 0).then(|| format!("{:?}", f64::from_bits(bits)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether emit_vec_splat broadcasts constant lane bits with a single
+    /// movi or fmov.
+    fn splat_is_one_insn(bits: u64, elem: VecElem) -> bool {
+        bits == 0 || (!elem.is_float() && elem.size() <= 4 && bits <= 0xff) || Self::vec_fmov_imm(bits, elem).is_some()
+    }
+
+    /// Get a float scalar of lane type `elem` into the low lane of an FP
+    /// register without leaving the FP domain: the register it is allocated
+    /// (any of v0-v31), or `v{scratch}` loaded from its stack slot. None for
+    /// a constant, or a value held nowhere but x0.
+    fn float_scalar_in_fp(&mut self, op: &Operand, elem: VecElem, scratch: u8) -> Option<u8> {
+        let Operand::Value(v) = op else { return None };
+        if !elem.is_float() {
+            return None;
+        }
+        let prefix = if elem.size() == 8 { 'd' } else { 's' };
+        if let Some(name) = self.operand_fp_reg(op) {
+            // (None if it is not of the lane's width.)
+            return name.strip_prefix(prefix).and_then(|n| n.parse().ok());
+        }
+        if self.reg_assignments.contains_key(&v.0) || self.state.is_alloca(v.0) {
+            return None;
+        }
+        let slot = self.state.get_slot(v.0)?;
+        self.emit_load_from_sp(&format!("{prefix}{scratch}"), slot.0, "ldr");
+        Some(scratch)
+    }
+
     /// Broadcast a scalar into every lane of vN: one movi for zero or a
-    /// small integer lane value, else through x0 and dup.
+    /// small integer lane value, one fmov for a float constant that fits
+    /// its immediate; a float value straight from its FP register or stack
+    /// slot (dup from lane 0, never through a GPR); else through x0 and dup.
     fn emit_vec_splat(&mut self, op: &Operand, elem: VecElem, bytes: u8, reg: u8) {
         let arr = Self::vec_arrangement(elem, bytes);
         if let Some(bits) = match op { Operand::Const(c) => Self::splat_bits(c, elem), _ => None } {
@@ -1453,10 +1586,94 @@ impl ArmCodegen {
                 self.state.emit_fmt(format_args!("    movi v{reg}.{arr}, #{bits}"));
                 return;
             }
+            if let Some(imm) = Self::vec_fmov_imm(bits, elem) {
+                // (A single 64-bit lane is the scalar d register.)
+                if arr == "1d" {
+                    self.state.emit_fmt(format_args!("    fmov d{reg}, #{imm}"));
+                } else {
+                    self.state.emit_fmt(format_args!("    fmov v{reg}.{arr}, #{imm}"));
+                }
+                return;
+            }
+        }
+        if let Some(src) = self.float_scalar_in_fp(op, elem, reg) {
+            let lane = if elem.size() == 8 { 'd' } else { 's' };
+            if arr != "1d" {
+                self.state.emit_fmt(format_args!("    dup v{reg}.{arr}, v{src}.{lane}[0]"));
+            } else if src != reg {
+                self.state.emit_fmt(format_args!("    fmov d{reg}, d{src}"));
+            }
+            return;
         }
         self.operand_to_x0(op);
         let gpr = if elem.size() == 8 { "x0" } else { "w0" };
         self.state.emit_fmt(format_args!("    dup v{reg}.{arr}, {gpr}"));
+    }
+
+    /// GPR holding the address in pointer operand `p` of a gather: its own
+    /// register, else x0 (so pointers are read one at a time and no other
+    /// scratch GPR is needed, wherever they live).
+    fn gather_base(&mut self, p: &Operand) -> String {
+        if let Operand::Value(v) = p {
+            if let Some(base) = self.ptr_in_reg(v) {
+                return base.to_string();
+            }
+        }
+        self.operand_to_x0(p);
+        "x0".to_string()
+    }
+
+    /// Emit an IntrinsicOp::VecGatherPair4: the two-lane pairs at p0, p1 go
+    /// to the halves of v0 and those at p2, p3 to the halves of v2 (a load
+    /// and a lane load each), then uzp1/uzp2 split even and odd lanes into
+    /// the destinations' registers (any two), or v1/v3 to store.
+    fn emit_vec_gather_pair4(&mut self, elem: VecElem, bytes: u8, even: &Value, odd: &Value, ptrs: &[Operand]) {
+        assert!(elem.size() == 4 && bytes == 16 && ptrs.len() == 4, "VecGatherPair4: 4 pointers to pairs of 32-bit lanes");
+        debug_assert_ne!(even, odd, "VecGatherPair4 destinations must be distinct");
+        for (i, p) in ptrs.iter().enumerate() {
+            let base = self.gather_base(p);
+            if i % 2 == 0 {
+                self.state.emit_fmt(format_args!("    ldr d{i}, [{base}]"));
+            } else {
+                self.state.emit_fmt(format_args!("    ld1 {{v{}.d}}[1], [{base}]", i - 1));
+            }
+        }
+        let (even_reg, odd_reg) = (self.vec_reg_of(even.0), self.vec_reg_of(odd.0));
+        let (e, o) = (even_reg.unwrap_or(1), odd_reg.unwrap_or(3));
+        // uzp2 still reads v0 and v2: the even lanes go there only after.
+        let first = if matches!(e, 0 | 2) { 1 } else { e };
+        self.state.emit_fmt(format_args!("    uzp1 v{first}.4s, v0.4s, v2.4s"));
+        self.state.emit_fmt(format_args!("    uzp2 v{o}.4s, v0.4s, v2.4s"));
+        if first != e && e != o {
+            self.state.emit_fmt(format_args!("    orr v{e}.16b, v{first}.16b, v{first}.16b"));
+        }
+        if even_reg.is_none() {
+            self.vec_mem_access("str", "q1", even);
+        }
+        if odd_reg.is_none() {
+            self.vec_mem_access("str", "q3", odd);
+        }
+        self.state.reg_cache.invalidate_acc();
+    }
+
+    /// Emit an IntrinsicOp::VecGather4: one load and three lane loads, into
+    /// the destination's register if it has one (else v0, stored).
+    fn emit_vec_gather4(&mut self, elem: VecElem, bytes: u8, dest: &Value, ptrs: &[Operand]) {
+        assert!(elem.size() == 4 && bytes == 16 && ptrs.len() == 4, "VecGather4: 4 pointers to 32-bit lanes");
+        let dest_reg = self.vec_reg_of(dest.0);
+        let r = dest_reg.unwrap_or(0);
+        for (i, p) in ptrs.iter().enumerate() {
+            let base = self.gather_base(p);
+            if i == 0 {
+                self.state.emit_fmt(format_args!("    ldr s{r}, [{base}]"));
+            } else {
+                self.state.emit_fmt(format_args!("    ld1 {{v{r}.s}}[{i}], [{base}]"));
+            }
+        }
+        if dest_reg.is_none() {
+            self.vec_mem_access("str", "q0", dest);
+        }
+        self.state.reg_cache.invalidate_acc();
     }
 
     /// Emit an IntrinsicOp::VecOp: operands go to v0 (and v1), loaded through
@@ -1473,6 +1690,24 @@ impl ArmCodegen {
             || matches!(op, VecOpKind::Shr) && self.vec_shift_adds.contains_key(&dest_ptr.0)
             || matches!(op, VecOpKind::And) && self.vec_select_parts.contains(&dest_ptr.0)
             || matches!(op, VecOpKind::Xor) && self.vec_xor3.contains_key(&dest_ptr.0) {
+            return;
+        }
+        // A broadcast is built in the destination's own register (a copy of
+        // a hoisted constant's, if it has one).
+        if matches!(op, VecOpKind::Splat) {
+            let dest_reg = self.vec_regs.get(&dest_ptr.0).copied();
+            let reg = dest_reg.unwrap_or(0);
+            match self.vec_const_reg(&args[0], elem, bytes) {
+                Some(k) => {
+                    let all = if bytes == 16 { "16b" } else { "8b" };
+                    self.state.emit_fmt(format_args!("    orr v{reg}.{all}, v{k}.{all}, v{k}.{all}"));
+                }
+                None => self.emit_vec_splat(&args[0], elem, bytes, reg),
+            }
+            if dest_reg.is_none() {
+                self.vec_mem_access("str", &format!("{}0", if bytes == 16 { "q" } else { "d" }), dest_ptr);
+            }
+            self.state.reg_cache.invalidate_acc();
             return;
         }
         // By its first And, which nothing else reads: the Or's destination may
@@ -1531,6 +1766,20 @@ impl ArmCodegen {
         let arr = Self::vec_arrangement(elem, bytes);
         let bits = if q { "16b" } else { "8b" };
         let imm_shift = Self::vec_shift_imm(op, elem, splat, args);
+        // A float product (or fused product) of a vector and one scalar
+        // value multiplies by element: `fmul/fmla/fmls ..., vK.s[0]` reads
+        // the scalar from lane 0 of whatever FP register holds it (any of
+        // v0-v31 for 32- and 64-bit lanes), with no broadcast.
+        let by_elem = match op {
+            VecOpKind::Mul | VecOpKind::Fma { .. } if elem.is_float() && arr != "1d" && args.len() >= 2 => match splat & 3 {
+                1 => Some(0usize),
+                2 => Some(1usize),
+                _ => None,
+            },
+            _ => None,
+        }
+        .filter(|&i| matches!(args[i], Operand::Value(_)));
+        let lane = if elem.size() == 8 { 'd' } else { 's' };
         // What v0/v1 still hold from the previous vector op, if nothing has
         // been emitted since.
         let mut held = if self.vec_scratch.0 == self.state.out.buf.len() { self.vec_scratch.1 } else { [None; 3] };
@@ -1543,6 +1792,20 @@ impl ArmCodegen {
             }
             if let Some(reg) = self.vec_const_reg(arg, elem, bytes).filter(|_| splat & (1 << i) != 0) {
                 src[i] = format!("v{reg}");
+            } else if by_elem == Some(i) {
+                // Its own FP register, or v{i} from its stack slot; one
+                // only x0 holds takes a single fmov, still with no dup.
+                match self.float_scalar_in_fp(arg, elem, i as u8) {
+                    Some(r) => src[i] = format!("v{r}"),
+                    None => {
+                        self.operand_to_x0(arg);
+                        let gpr = if elem.size() == 8 { "x0" } else { "w0" };
+                        self.state.emit_fmt(format_args!("    fmov {lane}{i}, {gpr}"));
+                    }
+                }
+                if src[i] == format!("v{i}") {
+                    held[i] = None;
+                }
             } else if splat & (1 << i) != 0 {
                 self.emit_vec_splat(arg, elem, bytes, i as u8);
                 held[i] = None;
@@ -1593,7 +1856,10 @@ impl ArmCodegen {
                     (false, false) => "mla",
                     (false, true) => "mls",
                 };
-                lines.push(format!("    {fused} {acc}.{arr}, {a}.{arr}, {b}.{arr}"));
+                lines.push(match by_elem {
+                    Some(i) => format!("    {fused} {acc}.{arr}, {}.{arr}, {}.{lane}[0]", src[1 - i], src[i]),
+                    None => format!("    {fused} {acc}.{arr}, {a}.{arr}, {b}.{arr}"),
+                });
                 if acc != d {
                     lines.push(format!("    orr {d}.{bits}, {acc}.{bits}, {acc}.{bits}"));
                 }
@@ -1625,6 +1891,10 @@ impl ArmCodegen {
             VecOpKind::Add => vec![bin(if f { "fadd" } else { "add" })],
             VecOpKind::Sub => vec![bin(if f { "fsub" } else { "sub" })],
             VecOpKind::SatSub => vec![bin(if u { "uqsub" } else { "sqsub" })],
+            VecOpKind::Mul if by_elem.is_some() => {
+                let i = by_elem.unwrap_or(0);
+                vec![format!("    fmul {d}.{arr}, {}.{arr}, {}.{lane}[0]", src[1 - i], src[i])]
+            }
             VecOpKind::Mul => vec![bin(if f { "fmul" } else { "mul" })],
             VecOpKind::Div => vec![bin("fdiv")],
             VecOpKind::And => vec![bitwise(if folded.is_some() { "bic" } else { "and" })],
@@ -1669,6 +1939,8 @@ impl ArmCodegen {
             VecOpKind::Le => vec![swapped(ge)],
             VecOpKind::Neg => vec![format!("    {} {d}.{arr}, {a}.{arr}", if f { "fneg" } else { "neg" })],
             VecOpKind::Not => vec![format!("    mvn {d}.{bits}, {a}.{bits}")],
+            VecOpKind::Sqrt => vec![format!("    fsqrt {d}.{arr}, {a}.{arr}")],
+            VecOpKind::Splat => unreachable!("Splat is emitted above"),
         };
         for line in &lines {
             self.state.emit(line);
@@ -1771,6 +2043,16 @@ impl ArmCodegen {
                         }
                     }
                     self.state.reg_cache.invalidate_acc();
+                }
+            }
+            IntrinsicOp::VecGatherPair4 { elem, bytes } => {
+                if let (Some(even), [Operand::Value(odd), ptrs @ ..]) = (dest_ptr, args) {
+                    self.emit_vec_gather_pair4(*elem, *bytes, even, odd, ptrs);
+                }
+            }
+            IntrinsicOp::VecGather4 { elem, bytes } => {
+                if let Some(dest) = dest_ptr {
+                    self.emit_vec_gather4(*elem, *bytes, dest, args);
                 }
             }
             IntrinsicOp::Lfence | IntrinsicOp::Mfence => {

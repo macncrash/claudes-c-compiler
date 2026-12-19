@@ -1059,9 +1059,10 @@ pub fn allocate_fp_registers(
                 Instruction::Cast { from_ty, to_ty, .. } => is_fp(from_ty) && !is_wide(to_ty),
                 Instruction::Store { ty, .. } | Instruction::Select { ty, .. } => !is_wide(ty),
                 Instruction::Copy { .. } => true,
-                // (Only AArch64 emits it, through float_operand_to_fp_reg.)
+                // (Only AArch64 emits these, through float_operand_to_fp_reg / float_scalar_in_fp.)
                 Instruction::Intrinsic { op: IntrinsicOp::Fma { .. } | IntrinsicOp::SqrtF32 | IntrinsicOp::SqrtF64
-                    | IntrinsicOp::FabsF32 | IntrinsicOp::FabsF64, .. } => true,
+                    | IntrinsicOp::FabsF32 | IntrinsicOp::FabsF64
+                    | IntrinsicOp::VecOp { .. }, .. } => true,
                 // Arguments are read through emit_load_arg_to_reg and
                 // emit_call_fp_reg_args, which know FP registers. A value
                 // used by a call spans it here (no boundary), so it gets a
@@ -1132,7 +1133,8 @@ pub fn allocate_fp_registers(
             let calls_helper = match inst {
                 // Whole-vector ops use only v0-v3 and the vector temp registers;
                 // a fused multiply-add only d0-d2 and its operands' registers.
-                Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. } | IntrinsicOp::SqrtF32 | IntrinsicOp::SqrtF64
+                Instruction::Intrinsic { op, .. } => !matches!(op, IntrinsicOp::VecOp { .. } | IntrinsicOp::VecLoad2 { .. }
+                    | IntrinsicOp::VecGatherPair4 { .. } | IntrinsicOp::VecGather4 { .. } | IntrinsicOp::SqrtF32 | IntrinsicOp::SqrtF64
                     | IntrinsicOp::FabsF32 | IntrinsicOp::FabsF64 | IntrinsicOp::Fma { .. }),
                 Instruction::BinOp { ty, .. } | Instruction::UnaryOp { ty, .. }
                 | Instruction::Cmp { ty, .. } | Instruction::Load { ty, .. }

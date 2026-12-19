@@ -48,6 +48,7 @@ pub(crate) mod loop_promote;
 pub(crate) mod loop_layout;
 mod loop_unroll;
 mod loop_vectorize;
+mod outer_vectorize;
 mod reduce_vectorize;
 pub(crate) mod step_to_load;
 pub(crate) mod const_hoist;
@@ -811,6 +812,13 @@ pub(crate) fn run_passes(module: &mut IrModule, _opt_level: u32, target: crate::
     // one lane operation do 16 bytes at a time (AArch64 NEON).
     if target == crate::backend::Target::Aarch64 && !disabled.contains("loop_vectorize") {
         loop_vectorize::vectorize_module(module);
+    }
+    // Phase 10c1a: An outer loop around a counted inner loop of float sums
+    // does four outer iterations at a time, one per lane, behind a run-time
+    // check that its stores write nothing it reads (AArch64 NEON). Before
+    // reduce_vectorize, which would otherwise take the inner loop.
+    if target == crate::backend::Target::Aarch64 && !disabled.contains("outer_vectorize") {
+        outer_vectorize::vectorize_module(module);
     }
     // Phase 10c1b: Loops adding float terms into sums do four iterations at
     // a time, each sum's additions kept in order (AArch64 NEON).
