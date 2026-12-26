@@ -252,13 +252,20 @@ impl ArmCodegen {
     }
 
     pub(super) fn emit_float_to_i128_call_impl(&mut self, src: &Operand, to_signed: bool, from_ty: IrType) {
-        self.operand_to_x0(src);
-        if from_ty == IrType::F32 {
-            self.state.emit("    fmov s0, w0");
+        if from_ty == IrType::F128 {
+            // binary128 is passed in q0, at full precision.
+            self.emit_f128_operand_to_q0_full(src);
         } else {
-            self.state.emit("    fmov d0, x0");
+            self.operand_to_x0(src);
+            if from_ty == IrType::F32 {
+                self.state.emit("    fmov s0, w0");
+            } else {
+                self.state.emit("    fmov d0, x0");
+            }
         }
         let func_name = match (to_signed, from_ty) {
+            (true, IrType::F128)  => "__fixtfti",
+            (false, IrType::F128) => "__fixunstfti",
             (true, IrType::F64)  => "__fixdfti",
             (true, IrType::F32)  => "__fixsfti",
             (false, IrType::F64) => "__fixunsdfti",
@@ -269,6 +276,15 @@ impl ArmCodegen {
         self.state.reg_cache.invalidate_all();
     }
 
+    /// Convert a 128-bit integer to binary128, leaving the full result in q0.
+    pub(super) fn emit_i128_to_f128_in_q0(&mut self, src: &Operand, from_signed: bool) {
+        self.operand_to_x0_x1(src);
+        self.state.emit(if from_signed { "    bl __floattitf" } else { "    bl __floatuntitf" });
+        self.state.reg_cache.invalidate_all();
+    }
+
+    /// To F32 or F64. emit_cast_impl handles F128, whose result does not fit
+    /// the accumulator this one is returned in.
     pub(super) fn emit_i128_to_float_call_impl(&mut self, src: &Operand, from_signed: bool, to_ty: IrType) {
         self.operand_to_x0_x1(src);
         let func_name = match (from_signed, to_ty) {

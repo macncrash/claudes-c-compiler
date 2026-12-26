@@ -1400,7 +1400,7 @@ fn eliminate_self_moves(kinds: &mut [LineKind], n: usize) -> bool {
 
 /// The number of a SIMD/FP register operand (`v1.8h`, `q1`, `d1`, ...).
 fn vreg_num(op: &str) -> Option<u8> {
-    let op = op.trim_fast().trim_start_matches('{');
+    let op = op.trim_fast().trim_start_matches('{').trim_fast();
     let rest = op.strip_prefix(['v', 'q', 'd', 's', 'h', 'b'])?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     digits.parse::<u8>().ok().filter(|&r| r < 32 && (rest.len() == digits.len() || rest[digits.len()..].starts_with(['.', '}', '['])))
@@ -2191,12 +2191,33 @@ fn classify_access(line: &str, kind: LineKind) -> Access {
         // reads at most one GPR and writes no GPR.
         "dup" | "ins" if (first.starts_with('v')
             || (fp_operand(first).is_some() && regs_in(rest) == 0)) && !has_symbol => Access::ReadOnly,
+        // Fused multiply-adds by element (`fmla v0.4s, v1.4s, v2.s[0]`): the
+        // brackets are a lane, not an address. (`fmul` by element is above.)
+        "fmla" | "fmls" if (first.starts_with('v') || fp_operand(first).is_some())
+            && !has_symbol && regs_in(ops) == 0 => Access::ReadOnly,
+        // A load of one lane (`ld1 {v0.s}[1], [x3]`) reads its base register.
+        "ld1" if !has_symbol && is_lane_load(ops) => Access::ReadOnly,
         // Other NEON arithmetic on vector registers (ushr v1.8b, v0.8b, #1)
         // touches no GPR and no memory.
         _ if first.starts_with('v') && first.contains('.') && !ops.contains('[') && !has_symbol
             && regs_in(rest) == 0 => Access::ReadOnly,
         _ => Access::Barrier,
     }
+}
+
+/// Whether `ops` are those of an `ld1` of a single lane of one register
+/// through a bare x0-x28, without writeback: `{vN.T}[i], [xB]`.
+fn is_lane_load(ops: &str) -> bool {
+    let Some((list, rest)) = ops.trim_fast().strip_prefix('{').and_then(|r| r.split_once('}')) else { return false };
+    let Some((reg, lane_ty)) = list.trim_fast().split_once('.') else { return false };
+    let Some((index, addr)) = rest.trim_fast().strip_prefix('[').and_then(|r| r.split_once(']')) else { return false };
+    let Some(base) = addr.trim_fast().strip_prefix(',')
+        .and_then(|a| a.trim_fast().strip_prefix('['))
+        .and_then(|a| a.strip_suffix(']')) else { return false };
+    reg.starts_with('v') && fp_operand(reg).is_some()
+        && matches!(lane_ty, "b" | "h" | "s" | "d")
+        && index.trim_fast().parse::<u8>().is_ok_and(|i| i < 16)
+        && base.starts_with('x') && gpr_operand(base).is_some()
 }
 
 /// GPR number of an `xN`/`wN` operand (0-28; not fp, lr, sp, or zr).
@@ -10347,6 +10368,45 @@ mod tests {
             let result = peephole_optimize(input);
             assert!(result.contains("add x11, x4, x3"), "{between}{result}");
         }
+    }
+
+    #[test]
+    fn test_classify_lane_instructions() {
+        let access = |line: &str| classify_access(line, classify_line(line));
+        for line in ["    fmla v28.4s, v0.4s, v2.s[0]", "    fmls v28.4s, v0.4s, v17.s[0]", "    fmul v3.4s, v0.4s, v2.s[0]",
+                     "    fmla v1.2d, v2.2d, v3.d[1]", "    fmla s0, s1, v2.s[3]",
+                     "    ld1 {v0.s}[1], [x3]", "    ld1 {v31.d}[1], [x28]", "    ld1 { v4.b }[15], [x0]"] {
+            assert!(access(line) == Access::ReadOnly, "{line}");
+        }
+        // Writeback, several registers, whole registers and other bases
+        // stay unknown.
+        for line in ["    ld1 {v0.s}[1], [x3], #4", "    ld1 {v0.s}[1], [x3], x4", "    ld1 {v0.s, v1.s}[1], [x3]",
+                     "    ld1 {v0.4s}, [x3]", "    ld1 {v0.16b}, [x3], #16", "    ld1 {v0.s}[1], [sp]",
+                     "    ld1r {v0.4s}, [x3]", "    st1 {v0.s}[1], [x3]"] {
+            assert!(access(line) == Access::Barrier, "{line}");
+        }
+        // Spaced or not, the register list names the SIMD register written.
+        for line in ["    ld1 {v4.b}[15], [x0]", "    ld1 { v4.b }[15], [x0]"] {
+            assert!(writes_vreg(line, 4) && !writes_vreg(line, 0), "{line}");
+        }
+        // The lane load reads its base, and only that.
+        let line = "    ld1 {v0.s}[1], [x3]";
+        let info = line_info(line, classify_line(line), &|_| None);
+        assert_eq!((info.uses, info.defs), (1 << 3, 0));
+        let line = "    fmla v28.4s, v0.4s, v2.s[0]";
+        let info = line_info(line, classify_line(line), &|_| None);
+        assert_eq!((info.uses, info.defs), (0, 0));
+    }
+
+    #[test]
+    fn test_step_folded_past_lane_instructions() {
+        // A pointer's step goes into its load past other lanes' loads and
+        // multiplies by element, but not past a lane load through it.
+        let f = |between: &str| peephole_optimize(format!(".type f, %function\nf:\n.LBB1:\n    ldr s0, [x1]\n{between}    add x1, x1, #4\n    subs x5, x5, #1\n    b.ne .LBB1\n    ret\n.size f, .-f\n"));
+        let result = f("    ld1 {v0.s}[1], [x2]\n    fmla v28.4s, v0.4s, v2.s[0]\n");
+        assert!(result.contains("ldr s0, [x1], #4") && !result.contains("add x1"), "{result}");
+        let result = f("    ld1 {v0.s}[1], [x1]\n");
+        assert!(result.contains("add x1, x1, #4") && result.contains("ld1 {v0.s}[1], [x1]"), "{result}");
     }
 
     #[test]

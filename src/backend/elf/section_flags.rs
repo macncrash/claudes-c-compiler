@@ -22,6 +22,8 @@ pub fn parse_section_flags(name: &str, flags_str: Option<&str>, type_str: Option
         ".fini" => (SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR),
         ".init_array" => (SHT_INIT_ARRAY, SHF_ALLOC | SHF_WRITE),
         ".fini_array" => (SHT_FINI_ARRAY, SHF_ALLOC | SHF_WRITE),
+        n if n.starts_with(".init_array.") => (SHT_INIT_ARRAY, SHF_ALLOC | SHF_WRITE),
+        n if n.starts_with(".fini_array.") => (SHT_FINI_ARRAY, SHF_ALLOC | SHF_WRITE),
         n if n.starts_with(".text.") => (SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR),
         n if n.starts_with(".data.") => (SHT_PROGBITS, SHF_ALLOC | SHF_WRITE),
         n if n.starts_with(".bss.") => (SHT_NOBITS, SHF_ALLOC | SHF_WRITE),

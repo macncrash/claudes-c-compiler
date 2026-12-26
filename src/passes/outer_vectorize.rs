@@ -28,6 +28,12 @@
 //! * The stores of the post block are done lane by lane, each lane's in the
 //!   block's order: the order the scalar loop stores in.
 //!
+//! The loop may already be strength-reduced: the outer header may also hold
+//! pointers stepped by a constant (a pointer phi of the vector loop steps
+//! four times as far, and lane `k` reads it `k` steps on), the inner counter
+//! may step by a power of two (a byte offset, its bound scaled alike), and an
+//! address may be an I64 `add` of a pointer and an integer as well as a GEP.
+//!
 //! The vector loop reads memory earlier than the scalar loop does (four
 //! iterations' loads before the first one's stores), and reads the loads that
 //! do not depend on `i` once. That is the same only when no store of the loop
@@ -64,7 +70,14 @@ pub(crate) fn vectorize_module(module: &mut IrModule) -> usize {
     let mut next_label = module.functions.iter().flat_map(|f| &f.blocks).map(|b| b.label.0 + 1).max().unwrap_or(0);
     module.functions.iter_mut()
         .filter(|f| !f.is_declaration && f.blocks.len() > 5)
-        .map(|f| vectorize_function(f, &mut next_label))
+        .map(|f| {
+            let count = vectorize_function(f, &mut next_label);
+            if count > 0 {
+                // Lane copies of the counters' own steps, which nothing reads.
+                super::dce::eliminate_dead_code(f);
+            }
+            count
+        })
         .sum()
 }
 
@@ -156,7 +169,7 @@ impl Lin {
     }
 }
 
-/// A pointer phi of the inner header stepped by a constant.
+/// A pointer phi of the inner or outer header stepped by a constant.
 struct Stepped {
     phi: Value,
     init: Value,
@@ -190,8 +203,14 @@ struct Plan {
     counter: Value,
     counter_init: Operand,
     bound: Operand,
+    /// Pointer phis of the outer header, each stepping forward by a
+    /// constant per outer iteration.
+    outer_ptrs: Vec<Stepped>,
     wcounter: Value,
     w0: i64,
+    /// The inner counter's step, a power of two (more than 1 once lftr has
+    /// made it a byte offset).
+    wstep: i64,
     wbound: Operand,
     cls: FxHashMap<u32, Cls>,
     aff: FxHashMap<u32, Aff>,
@@ -214,16 +233,46 @@ fn value_types(func: &IrFunction) -> FxHashMap<u32, IrType> {
             types.insert(d.0, t);
         }
     }
-    for _ in 0..2 {
+    // Copies, and addresses made by integer arithmetic: `add I64 p, off`
+    // with one operand an address is the address `gep p, off`; one of two
+    // addresses (perhaps found in a later round) is an integer. Run until
+    // nothing changes: without phis the definitions followed are acyclic,
+    // and each round settles at least one more block of a chain down the
+    // dominator tree, so the bound is only for IR that is not SSA.
+    for _ in 0..func.blocks.len() + 2 {
+        let mut changed = false;
         for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
-            if let Instruction::Copy { dest, src: Operand::Value(s) } = inst {
-                if let Some(&t) = types.get(&s.0) {
-                    types.insert(dest.0, t);
+            let (dest, t) = match inst {
+                Instruction::Copy { dest, src: Operand::Value(s) } => (dest, types.get(&s.0).copied()),
+                Instruction::BinOp { dest, op: IrBinOp::Add, lhs, rhs, ty: IrType::I64 } => {
+                    let one = is_ptr(lhs, &types) != is_ptr(rhs, &types);
+                    (dest, Some(if one { IrType::Ptr } else { IrType::I64 }))
                 }
+                _ => continue,
+            };
+            if let Some(t) = t.filter(|t| types.get(&dest.0) != Some(t)) {
+                types.insert(dest.0, t);
+                changed = true;
             }
+        }
+        if !changed {
+            break;
         }
     }
     types
+}
+
+/// `inst` as an address plus a constant: (the address, the constant).
+fn ptr_step(inst: &Instruction, types: &FxHashMap<u32, IrType>) -> Option<(Value, i64)> {
+    match inst {
+        Instruction::GetElementPtr { base, offset: Operand::Const(c), .. } => Some((*base, c.to_i64_exact()?)),
+        Instruction::BinOp { op: IrBinOp::Add, lhs, rhs, ty: IrType::I64, .. } => match (lhs, rhs) {
+            (Operand::Value(b), Operand::Const(c)) | (Operand::Const(c), Operand::Value(b))
+                if types.get(&b.0) == Some(&IrType::Ptr) => Some((*b, c.to_i64_exact()?)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Integer and address arithmetic that cannot trap.
@@ -268,6 +317,8 @@ fn operand_aff(op: &Operand, cls: &FxHashMap<u32, Cls>, aff: &FxHashMap<u32, Aff
         Operand::Value(v) => match cls.get(&v.0) {
             Some(Cls::VarInt) => aff.get(&v.0).copied(),
             Some(Cls::VarF) => None,
+            // The inner bound, known to be small (see analyze).
+            _ if aff.contains_key(&v.0) => aff.get(&v.0).copied(),
             _ => match types.get(&v.0) {
                 Some(IrType::I32) => Some(Aff { stride: Some(0), bits: 32 }),
                 Some(IrType::I64) => Some(Aff { stride: Some(0), bits: 64 }),
@@ -293,8 +344,13 @@ fn affine(inst: &Instruction, cls: &FxHashMap<u32, Cls>, aff: &FxHashMap<u32, Af
         }
     };
     let out = match inst {
-        Instruction::BinOp { op, lhs, rhs, ty, .. } => {
-            if is_ptr(lhs, types) || is_ptr(rhs, types) {
+        Instruction::BinOp { dest, op, lhs, rhs, ty } => {
+            // Of an address, only a 64-bit `address + integer` (a GEP), and
+            // only when the result is known as an address too: the bits
+            // below are its offset's, which as an integer's would be wrong.
+            let (lp, rp) = (is_ptr(lhs, types), is_ptr(rhs, types));
+            if (lp || rp) && (lp == rp || *op != IrBinOp::Add || *ty != IrType::I64
+                || types.get(&dest.0) != Some(&IrType::Ptr)) {
                 return None;
             }
             let mut a = operand_aff(lhs, cls, aff, types)?;
@@ -334,6 +390,10 @@ fn affine(inst: &Instruction, cls: &FxHashMap<u32, Cls>, aff: &FxHashMap<u32, Af
             Aff { stride, bits: if *ty == IrType::I32 { bits.min(32) } else { bits } }
         }
         Instruction::Cast { src, to_ty, .. } => {
+            // (An address's bits are its offset's, not its own.)
+            if is_ptr(src, types) {
+                return None;
+            }
             let a = operand_aff(src, cls, aff, types)?;
             Aff { stride: a.stride, bits: if *to_ty == IrType::I32 { a.bits.min(32) } else { a.bits } }
         }
@@ -575,29 +635,64 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
         Operand::Value(v) => matches!(types.get(&v.0), Some(IrType::I32 | IrType::I64)),
     };
 
-    // The outer header: the counter, and the exit test `i < n`.
-    let [Instruction::Phi { dest: counter, ty: IrType::I64, incoming },
-         Instruction::Cmp { dest: test, op: IrCmpOp::Slt, lhs: Operand::Value(tested), rhs: bound, ty: IrType::I64 }] = &hob.instructions[..]
+    // The outer header: phis, then the exit test `i < n`.
+    let (test, outer_phis) = hob.instructions.split_last()?;
+    let Instruction::Cmp { dest: test, op: IrCmpOp::Slt, lhs: Operand::Value(counter), rhs: bound, ty: IrType::I64 } = test
         else { return None };
-    if *test != ho_cond || tested != counter || incoming.len() != 2 {
+    if *test != ho_cond || !outside(bound) || !int_operand(bound) {
         return None;
     }
-    let counter_init = incoming.iter().find(|(_, l)| *l == pre_l)?.0;
-    let Operand::Value(counter_next) = incoming.iter().find(|(_, l)| *l == q_l)?.0 else { return None };
-    if !outside(bound) || !outside(&counter_init) || !int_operand(bound) || !int_operand(&counter_init) {
-        return None;
-    }
-    let steps_by_one = |b: &BasicBlock, next: Value, of: Value| b.instructions.iter().any(|i| matches!(i,
+    // The constant `next` (defined in `b`) adds to the counter `of`.
+    let step_of = |b: &BasicBlock, next: Value, of: Value| b.instructions.iter().find_map(|i| match i {
         Instruction::BinOp { dest, op: IrBinOp::Add, lhs: Operand::Value(x), rhs: Operand::Const(c), ty: IrType::I64 }
-            if *dest == next && *x == of && c.to_i64_exact() == Some(1)));
-    if !steps_by_one(qb, counter_next, *counter) {
-        return None;
-    }
+            if *dest == next && *x == of => c.to_i64_exact(),
+        _ => None,
+    });
 
     let mut cls: FxHashMap<u32, Cls> = FxHashMap::default();
     let mut aff: FxHashMap<u32, Aff> = FxHashMap::default();
-    cls.insert(counter.0, Cls::VarInt);
-    aff.insert(counter.0, Aff { stride: Some(1), bits: 32 });
+    // The inner bound is checked to lie above the inner counter's start and
+    // to be at most MAX_INNER_BOUND before anything computed from it is
+    // used, so an address may multiply `i` by it even when it is 64-bit
+    // (`mat + i * m`). (Before the counters, which would replace this.)
+    if let Some(Instruction::Cmp { rhs: Operand::Value(b), .. }) = hib.instructions.last() {
+        aff.insert(b.0, Aff { stride: Some(0), bits: 64 - (MAX_INNER_BOUND as u64).leading_zeros() });
+    }
+    let mut counter_init = None;
+    let mut outer_ptrs: Vec<Stepped> = Vec::new();
+    for inst in outer_phis {
+        let Instruction::Phi { dest, ty, incoming } = inst else { return None };
+        if incoming.len() != 2 {
+            return None;
+        }
+        let init = incoming.iter().find(|(_, l)| *l == pre_l)?.0;
+        let Operand::Value(next) = incoming.iter().find(|(_, l)| *l == q_l)?.0 else { return None };
+        if !outside(&init) {
+            return None;
+        }
+        if dest == counter {
+            if *ty != IrType::I64 || !int_operand(&init) || step_of(qb, next, *dest) != Some(1) {
+                return None;
+            }
+            counter_init = Some(init);
+            cls.insert(dest.0, Cls::VarInt);
+            aff.insert(dest.0, Aff { stride: Some(1), bits: 32 });
+            continue;
+        }
+        // A pointer stepped with `i` (`bias[i]` after strength reduction):
+        // `init + step * (i - i0)`, the counters being 32-bit values.
+        let Operand::Value(init) = init else { return None };
+        let step = pb.instructions.iter().chain(&qb.instructions).find(|i| i.dest() == Some(next))
+            .and_then(|i| ptr_step(i, &types))
+            .filter(|&(base, step)| base == *dest && (1..=MAX_STRIDE).contains(&step))?.1;
+        if *ty != IrType::Ptr {
+            return None;
+        }
+        cls.insert(dest.0, Cls::VarInt);
+        aff.insert(dest.0, Aff { stride: Some(step), bits: 32 + 64 - step.leading_zeros() });
+        outer_ptrs.push(Stepped { phi: *dest, init, step });
+    }
+    let counter_init = counter_init?;
     classify_outer(pb, false, &loop_defs, &mut cls, &mut aff, &types)?;
 
     // The inner header: phis, then the exit test `w < nw`.
@@ -609,7 +704,7 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
         return None;
     }
     let bi_defs: FxHashMap<u32, usize> = bib.instructions.iter().enumerate().filter_map(|(k, i)| i.dest().map(|d| (d.0, k))).collect();
-    let mut w0 = None;
+    let mut wstart = None;
     let mut stepped: Vec<Stepped> = Vec::new();
     // Float phis: (phi, init, next).
     let mut fphis: Vec<(Value, Operand, Value)> = Vec::new();
@@ -629,19 +724,19 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
         if dest == wcounter {
             let Operand::Const(c) = init else { return None };
             let c = c.to_i64_exact().filter(|c| c.unsigned_abs() <= MAX_INNER_BOUND as u64)?;
-            if *ty != IrType::I64 || !steps_by_one(bib, next, *dest) {
+            let step = step_of(bib, next, *dest).filter(|s| (1..=MAX_STRIDE).contains(s) && s.count_ones() == 1)?;
+            if *ty != IrType::I64 {
                 return None;
             }
-            w0 = Some(c);
+            wstart = Some((c, step));
             cls.insert(dest.0, Cls::Inv);
             continue;
         }
         match ty {
             IrType::Ptr => {
                 let Operand::Value(init) = init else { return None };
-                let Instruction::GetElementPtr { base, offset: Operand::Const(c), .. } = &bib.instructions[next_at] else { return None };
-                let step = c.to_i64_exact().filter(|s| s.unsigned_abs() <= MAX_STRIDE as u64)?;
-                if base != dest {
+                let (base, step) = ptr_step(&bib.instructions[next_at], &types)?;
+                if base != *dest || step.unsigned_abs() > MAX_STRIDE as u64 {
                     return None;
                 }
                 match op_cls(&cls, &Operand::Value(init)) {
@@ -667,7 +762,7 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
             _ => return None,
         }
     }
-    let w0 = w0?;
+    let (w0, wstep) = wstart?;
 
     // The inner body. A float phi is a vector when its start or any of its
     // updates is one.
@@ -734,9 +829,9 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
     let outside_geps: FxHashMap<u32, (u32, i64)> = func.blocks.iter().enumerate()
         .filter(|(i, _)| !body.contains(i))
         .flat_map(|(_, blk)| &blk.instructions)
-        .filter_map(|i| match i {
-            Instruction::GetElementPtr { dest, base, offset: Operand::Const(c), .. } => Some((dest.0, (base.0, c.to_i64_exact()?))),
-            _ => None,
+        .filter_map(|i| {
+            let (base, k) = ptr_step(i, &types)?;
+            Some((i.dest()?.0, (base.0, k)))
         })
         .collect();
     let mut memo: FxHashMap<u32, Option<Lin>> = FxHashMap::default();
@@ -746,12 +841,12 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
         let lin = lin_of(&Operand::Value(*ptr), bib, &bi_defs, *wcounter, &mut memo, 0)?;
         let lin = flatten(lin, &outside_geps);
         let var = cls.get(&dest.0) == Some(&Cls::VarF);
-        let (mut ptrs, mut stride, mut any_var) = (0, 0i64, false);
+        let (mut ptrs, mut stride, mut vars) = (0, 0i64, 0);
         for &(a, c) in &lin.terms {
             if c.unsigned_abs() > MAX_STRIDE as u64 {
                 return None;
             }
-            let step = if a == wcounter.0 { 1 } else { stepped.iter().find(|s| s.phi.0 == a).map_or(0, |s| s.step) };
+            let step = if a == wcounter.0 { wstep } else { stepped.iter().find(|s| s.phi.0 == a).map_or(0, |s| s.step) };
             stride = stride.checked_add(c.checked_mul(step)?)?;
             match types.get(&a) {
                 Some(IrType::Ptr) => {
@@ -764,13 +859,17 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
                 _ => return None,
             }
             if cls.get(&a) == Some(&Cls::VarInt) {
-                any_var = true;
-                if aff.get(&a)?.bits > 40 {
+                // Two values of the address differ by less than 2^61 (the
+                // pointer) and 2^57 for each of the few others: exact in 64
+                // bits.
+                vars += 1;
+                let most = if types.get(&a) == Some(&IrType::Ptr) { MAX_BITS } else { 40 };
+                if aff.get(&a)?.bits > most {
                     return None;
                 }
             }
         }
-        if ptrs != 1 || !(0..=MAX_STRIDE).contains(&stride) || lin.k.unsigned_abs() > i32::MAX as u64 || any_var != var {
+        if ptrs != 1 || !(0..=MAX_STRIDE).contains(&stride) || lin.k.unsigned_abs() > i32::MAX as u64 || (vars > 0) != var || vars > 8 {
             return None;
         }
         loads.push(FLoad { at: k, terms: lin.terms, k: lin.k, stride, var });
@@ -827,8 +926,8 @@ fn analyze(func: &IrFunction, cfg: &analysis::CfgAnalysis, ho: usize, body: &FxH
         }
     }
     Some(Plan {
-        pre, ho, p, hi, bi, q, counter: *counter, counter_init, bound: *bound, wcounter: *wcounter, w0, wbound: *wbound,
-        cls, aff, types, hoist, stepped, loads, accs, chain_at, uses,
+        pre, ho, p, hi, bi, q, counter: *counter, counter_init, bound: *bound, outer_ptrs, wcounter: *wcounter, w0, wstep,
+        wbound: *wbound, cls, aff, types, hoist, stepped, loads, accs, chain_at, uses,
     })
 }
 
@@ -1224,12 +1323,14 @@ fn rewrite(func: &mut IrFunction, plan: &Plan, next_label: &mut u32) {
         let Instruction::Store { ptr, .. } = inst else { continue };
         let (mut root, mut k) = (ptr.0, 0i64);
         while let Some(&at) = q_defs.get(&root) {
-            let Instruction::GetElementPtr { base, offset: Operand::Const(c), .. } = &q_insts[at] else { break };
-            if cls_of(*base) != Some(Cls::VarInt) {
+            let Some((base, c)) = ptr_step(&q_insts[at], &plan.types) else { break };
+            if cls_of(base) != Some(Cls::VarInt) || c.unsigned_abs() > (1 << 31) {
                 break;
             }
-            let Some(nk) = c.to_i64_exact().filter(|c| c.unsigned_abs() <= (1 << 31)).map(|c| k + c).filter(|nk| nk.unsigned_abs() <= (1 << 40)) else { break };
-            k = nk;
+            if (k + c).unsigned_abs() > (1 << 40) {
+                break;
+            }
+            k += c;
             root = base.0;
         }
         match store_groups.iter_mut().find(|g| g.0 == root) {
@@ -1294,6 +1395,18 @@ fn rewrite(func: &mut IrFunction, plan: &Plan, next_label: &mut u32) {
     let mut ends: Vec<FxHashMap<u32, Operand>> = vec![FxHashMap::default(), FxHashMap::default()];
     ends[0].insert(plan.counter.0, i0);
     ends[1].insert(plan.counter.0, n1);
+    if !plan.outer_ptrs.is_empty() {
+        // A stepped pointer starts at its first value and has taken
+        // n - 1 - i0 steps (below 2^32) at the other end.
+        let steps = bin64(IrBinOp::Sub, n1, i0, &mut g.cur, &mut e);
+        for s in &plan.outer_ptrs {
+            let off = bin64(IrBinOp::Mul, steps, k64(s.step), &mut g.cur, &mut e);
+            let last = e.fresh();
+            g.cur.push(Instruction::GetElementPtr { dest: last, base: s.init, offset: off, ty: IrType::I8 });
+            ends[0].insert(s.phi.0, Operand::Value(s.init));
+            ends[1].insert(s.phi.0, Operand::Value(last));
+        }
+    }
     let mut ovf: Option<Operand> = None;
     {
         let wide = Wide { smap: &smap, types: &plan.types };
@@ -1327,7 +1440,11 @@ fn rewrite(func: &mut IrFunction, plan: &Plan, next_label: &mut u32) {
         reads.push((a0, end));
     }
     // Inner iterations after the first.
-    let more = bin64(IrBinOp::Sub, wn, k64(plan.w0 + 1), &mut g.cur, &mut e);
+    let mut more = bin64(IrBinOp::Sub, wn, k64(plan.w0 + 1), &mut g.cur, &mut e);
+    if plan.wstep > 1 {
+        // (Not negative: the inner loop runs.)
+        more = bin64(IrBinOp::LShr, more, k64(i64::from(plan.wstep.trailing_zeros())), &mut g.cur, &mut e);
+    }
     for grp in &groups {
         let (kmin, kmax) = (grp.ks[0], grp.ks[grp.ks.len() - 1]);
         let a0 = lin_at(plan, &grp.terms, kmin, &ends[0], true, &smap, &mut g.cur, &mut e);
@@ -1377,11 +1494,19 @@ fn rewrite(func: &mut IrFunction, plan: &Plan, next_label: &mut u32) {
 
     // ---- vho: four more iterations, all below the bound. ----
     let (vi, vi4, go) = (e.fresh(), e.fresh(), e.fresh());
-    let vho_insts = vec![
+    let mut vho_insts = vec![
         Instruction::Phi { dest: vi, ty: IrType::I64, incoming: vec![(i0, vpre), (Operand::Value(vi4), vq)] },
-        Instruction::BinOp { dest: vi4, op: IrBinOp::Add, lhs: Operand::Value(vi), rhs: k64(LANES as i64), ty: IrType::I64 },
-        Instruction::Cmp { dest: go, op: IrCmpOp::Sle, lhs: Operand::Value(vi4), rhs: n, ty: IrType::I64 },
     ];
+    // The outer header's stepped pointers: (phi, its next value, four steps
+    // on, made at the end of vq).
+    let vptrs: Vec<(Value, Value)> = plan.outer_ptrs.iter().map(|_| (e.fresh(), e.fresh())).collect();
+    for (s, &(ptr, next)) in plan.outer_ptrs.iter().zip(&vptrs) {
+        vho_insts.push(Instruction::Phi {
+            dest: ptr, ty: IrType::Ptr, incoming: vec![(Operand::Value(s.init), vpre), (Operand::Value(next), vq)],
+        });
+    }
+    vho_insts.push(Instruction::BinOp { dest: vi4, op: IrBinOp::Add, lhs: Operand::Value(vi), rhs: k64(LANES as i64), ty: IrType::I64 });
+    vho_insts.push(Instruction::Cmp { dest: go, op: IrCmpOp::Sle, lhs: Operand::Value(vi4), rhs: n, ty: IrType::I64 });
 
     // ---- vp: the pre block, per lane. ----
     let mut vp_insts: Vec<Instruction> = Vec::new();
@@ -1390,6 +1515,12 @@ fn rewrite(func: &mut IrFunction, plan: &Plan, next_label: &mut u32) {
     for k in 1..LANES {
         let ik = bin64(IrBinOp::Add, Operand::Value(vi), k64(k as i64), &mut vp_insts, &mut e);
         lanes[k].insert(plan.counter.0, ik);
+    }
+    for (s, &(ptr, _)) in plan.outer_ptrs.iter().zip(&vptrs) {
+        for (k, lane) in lanes.iter_mut().enumerate() {
+            let at = gep_k(ptr, k as i64 * s.step, &mut vp_insts, &mut e);
+            lane.insert(s.phi.0, Operand::Value(at));
+        }
     }
     // Vector values: alloca of each float that differs per lane.
     let mut fv: FxHashMap<u32, Value> = FxHashMap::default();
@@ -1651,18 +1782,32 @@ fn rewrite(func: &mut IrFunction, plan: &Plan, next_label: &mut u32) {
         }
     }
 
+    for (s, &(ptr, next)) in plan.outer_ptrs.iter().zip(&vptrs) {
+        vq_insts.push(Instruction::GetElementPtr { dest: next, base: ptr, offset: k64(LANES as i64 * s.step), ty: IrType::I8 });
+    }
+
     // ---- The scalar loop: entered from the guard (from the start) or
     // from the vector loop (the iterations it left). ----
-    let is = e.fresh();
-    let mut sph_incoming: Vec<(Operand, BlockId)> = g.fail_preds.iter().map(|&l| (plan.counter_init, l)).collect();
-    sph_incoming.push((Operand::Value(vi), vho));
-    let sph_insts = vec![Instruction::Phi { dest: is, ty: IrType::I64, incoming: sph_incoming }];
-    for inst in &mut func.blocks[plan.ho].instructions {
-        if let Instruction::Phi { incoming, .. } = inst {
+    // (its phi, type, value from the guard, value from the vector loop)
+    let mut starts: Vec<(Value, IrType, Operand, Value)> = vec![(plan.counter, IrType::I64, plan.counter_init, vi)];
+    for (s, &(ptr, _)) in plan.outer_ptrs.iter().zip(&vptrs) {
+        starts.push((s.phi, IrType::Ptr, Operand::Value(s.init), ptr));
+    }
+    let mut sph_insts: Vec<Instruction> = Vec::new();
+    for (phi, ty, init, left) in starts {
+        let start = e.fresh();
+        let mut from: Vec<(Operand, BlockId)> = g.fail_preds.iter().map(|&l| (init, l)).collect();
+        from.push((Operand::Value(left), vho));
+        sph_insts.push(Instruction::Phi { dest: start, ty, incoming: from });
+        for inst in &mut func.blocks[plan.ho].instructions {
+            let Instruction::Phi { dest, incoming, .. } = inst else { continue };
+            if *dest != phi {
+                continue;
+            }
             for (op, l) in incoming.iter_mut() {
                 if *l == pre_l {
                     *l = sph;
-                    *op = Operand::Value(is);
+                    *op = Operand::Value(start);
                 }
             }
         }
@@ -2060,6 +2205,272 @@ mod tests {
             let Instruction::Phi { incoming, .. } = &mut f.blocks[3].instructions[2] else { panic!() };
             incoming[1].0 = v(45);
         });
+    }
+
+    /// A matrix-vector product as strength reduction and lftr leave it:
+    ///
+    ///   for (i = i0; i < n; i++) {
+    ///       const float *row = &mat[i * m];
+    ///       float s0 = bias[i], s1 = 1;
+    ///       for (w = 0; w < m; w++) {
+    ///           s0 += row[w] * vec[w];
+    ///           s1 += row[w] * row[w];
+    ///       }
+    ///       out[i] = s0 / sqrtf(s1);
+    ///   }
+    ///
+    /// `bias + i` is a pointer phi (21) of the outer header, and `w` counts
+    /// bytes, by 4 up to `m << 2`. Values 0-3: mat, vec, bias, out; 4-6:
+    /// i0, n, m (int); 7-9: widened. Blocks as in `ocean`.
+    fn matvec() -> IrFunction {
+        let mut func = IrFunction::new("m".to_string(), IrType::Void, vec![], false);
+        let c = |n: i64| Operand::Const(IrConst::I64(n));
+        let block = |l, instructions: Vec<Instruction>, terminator| BasicBlock { label: BlockId(l), instructions, terminator, source_spans: Vec::new() };
+        let param = |n: u32, ty| Instruction::ParamRef { dest: Value(n), param_idx: n as usize, ty };
+        let sext = |dest: u32, src: u32| Instruction::Cast { dest: Value(dest), src: v(src), from_ty: IrType::I32, to_ty: IrType::I64 };
+        func.blocks = vec![
+            block(0, vec![
+                param(0, IrType::Ptr), param(1, IrType::Ptr), param(2, IrType::Ptr), param(3, IrType::Ptr),
+                param(4, IrType::I32), param(5, IrType::I32), param(6, IrType::I32),
+                sext(7, 4), sext(8, 5), sext(9, 6),
+                bin(10, IrBinOp::Shl, v(7), c(2), IrType::I64),
+                gep(12, 2, v(10)),
+            ], Terminator::Branch(BlockId(1))),
+            block(1, vec![
+                Instruction::Phi { dest: Value(20), ty: IrType::I64, incoming: vec![(v(7), BlockId(0)), (v(61), BlockId(5))] },
+                Instruction::Phi { dest: Value(21), ty: IrType::Ptr, incoming: vec![(v(12), BlockId(0)), (v(62), BlockId(5))] },
+                Instruction::Cmp { dest: Value(22), op: IrCmpOp::Slt, lhs: v(20), rhs: v(8), ty: IrType::I64 },
+            ], Terminator::CondBranch { cond: v(22), true_label: BlockId(2), false_label: BlockId(6) }),
+            block(2, vec![
+                Instruction::Cast { dest: Value(23), src: v(20), from_ty: IrType::I64, to_ty: IrType::I32 },
+                bin(24, IrBinOp::Mul, v(23), v(6), IrType::I32),
+                sext(25, 24),
+                bin(26, IrBinOp::Shl, v(25), c(2), IrType::I64),
+                gep(27, 0, v(26)),
+                bin(28, IrBinOp::Shl, v(20), c(2), IrType::I64),
+                load(29, 21),
+                bin(30, IrBinOp::Shl, v(9), c(2), IrType::I64),
+            ], Terminator::Branch(BlockId(3))),
+            block(3, vec![
+                Instruction::Phi { dest: Value(31), ty: IrType::I64, incoming: vec![(c(0), BlockId(2)), (v(47), BlockId(4))] },
+                Instruction::Phi { dest: Value(32), ty: IrType::F32, incoming: vec![(v(29), BlockId(2)), (v(45), BlockId(4))] },
+                Instruction::Phi { dest: Value(33), ty: IrType::F32, incoming: vec![(Operand::Const(IrConst::F32(1.0)), BlockId(2)), (v(46), BlockId(4))] },
+                Instruction::Cmp { dest: Value(34), op: IrCmpOp::Slt, lhs: v(31), rhs: v(30), ty: IrType::I64 },
+            ], Terminator::CondBranch { cond: v(34), true_label: BlockId(4), false_label: BlockId(5) }),
+            block(4, vec![
+                gep(40, 27, v(31)),
+                load(41, 40),
+                gep(42, 1, v(31)),
+                load(43, 42),
+                fma(45, false, 41, 43, 32),
+                fma(46, false, 41, 41, 33),
+                bin(47, IrBinOp::Add, v(31), c(4), IrType::I64),
+            ], Terminator::Branch(BlockId(3))),
+            block(5, vec![
+                Instruction::Intrinsic { dest: Some(Value(50)), op: IntrinsicOp::SqrtF32, dest_ptr: None, args: vec![v(33)] },
+                bin(51, IrBinOp::SDiv, v(32), v(50), IrType::F32),
+                gep(52, 3, v(28)),
+                store(51, 52),
+                bin(61, IrBinOp::Add, v(20), c(1), IrType::I64),
+                gep(62, 21, c(4)),
+            ], Terminator::Branch(BlockId(1))),
+            block(6, vec![], Terminator::Return(None)),
+        ];
+        func.next_value_id = 70;
+        func
+    }
+
+    /// `matvec` with 64-bit counters: `mat + i * M` is an I64 `add` of the
+    /// pointer (27), as is `row + w * 4` (40), and `w` counts by 1 to `m`.
+    fn matvec_long(m: u32) -> IrFunction {
+        let mut func = matvec();
+        let c = |n: i64| Operand::Const(IrConst::I64(n));
+        let p = &mut func.blocks[2].instructions;
+        p.splice(0..5, [
+            bin(24, IrBinOp::Mul, v(20), v(m), IrType::I64),
+            bin(26, IrBinOp::Shl, v(24), c(2), IrType::I64),
+            bin(27, IrBinOp::Add, v(0), v(26), IrType::I64),
+        ]);
+        p.pop();
+        let Instruction::Cmp { rhs, .. } = &mut func.blocks[3].instructions[3] else { panic!() };
+        *rhs = v(9);
+        let b = &mut func.blocks[4].instructions;
+        b[6] = bin(47, IrBinOp::Add, v(31), c(1), IrType::I64);
+        b[2] = gep(42, 1, v(48));
+        b[0] = bin(40, IrBinOp::Add, v(48), v(27), IrType::I64);
+        b.insert(0, bin(48, IrBinOp::Shl, v(31), c(2), IrType::I64));
+        func
+    }
+
+    fn new_insts(func: &IrFunction) -> Vec<&Instruction> {
+        func.blocks.iter().filter(|b| b.label.0 >= 7).flat_map(|b| &b.instructions).collect()
+    }
+
+    fn step_from(func: &IrFunction, base: Value) -> Vec<i64> {
+        new_insts(func).into_iter().filter_map(|i| match i {
+            Instruction::GetElementPtr { base: b, offset: Operand::Const(IrConst::I64(k)), .. } if *b == base => Some(*k),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn stepped_outer_pointer_becomes_a_pointer_phi_of_the_vector_loop() {
+        let mut func = matvec();
+        assert_eq!(vectorize_function(&mut func, &mut 7), 1);
+        let mut defs: FxHashSet<u32> = FxHashSet::default();
+        for d in all(&func).filter_map(|i| i.dest()) {
+            assert!(defs.insert(d.0), "v{} defined twice", d.0);
+            assert!(d.0 < func.next_value_id);
+        }
+        // bias[i..i + 4] is copied through lane 0's pointer: a phi of the
+        // vector header from bias + i0, stepped by four floats.
+        let copies: Vec<&Instruction> = all(&func).filter(|i| matches!(i, Instruction::Memcpy { .. })).collect();
+        let [Instruction::Memcpy { src, size: 16, .. }] = copies[..] else { panic!("{copies:?}") };
+        let (from, ptr_next) = new_insts(&func).into_iter().find_map(|i| match i {
+            Instruction::Phi { dest, ty: IrType::Ptr, incoming } if dest == src => Some((incoming[0].0, incoming[1].0)),
+            _ => None,
+        }).expect("a pointer phi");
+        assert!(matches!(from, Operand::Value(Value(12))));
+        assert!(new_insts(&func).into_iter().any(|i| matches!(i,
+            Instruction::GetElementPtr { dest, base, offset: Operand::Const(IrConst::I64(16)), .. }
+                if base == src && matches!(ptr_next, Operand::Value(n) if n == *dest))));
+        // Lanes 1-3 read it 4, 8 and 12 bytes on.
+        for k in [4, 8, 12] {
+            assert!(step_from(&func, *src).contains(&k), "{k}");
+        }
+        // The row's column is a gather through four pointers stepped 4
+        // bytes per `w`.
+        let gathers: Vec<&Instruction> = all(&func).filter(|i| matches!(i, Instruction::Intrinsic { op: IntrinsicOp::VecGather4 { .. }, .. })).collect();
+        let [Instruction::Intrinsic { args, .. }] = gathers[..] else { panic!("{gathers:?}") };
+        assert_eq!(args.len(), 4);
+        for a in args {
+            let Operand::Value(p) = a else { panic!() };
+            assert_eq!(step_from(&func, *p), [4]);
+        }
+        assert_eq!(vec_ops(&func, VecOpKind::Sqrt).len(), 1);
+    }
+
+    #[test]
+    fn scalar_loop_resumes_its_stepped_pointer() {
+        let mut func = matvec();
+        vectorize_function(&mut func, &mut 7);
+        // Both phis of the scalar header take their values from the new
+        // preheader, which has one for each: the start from every failed
+        // check, the vector loop's from the vector loop.
+        let entries: Vec<(Operand, BlockId)> = func.blocks[1].instructions[..2].iter().map(|i| {
+            let Instruction::Phi { incoming, .. } = i else { panic!() };
+            assert_eq!(incoming.len(), 2);
+            *incoming.iter().find(|(_, l)| *l != BlockId(5)).unwrap()
+        }).collect();
+        assert_eq!(entries[0].1, entries[1].1);
+        let pre = block_of(&func, entries[0].1);
+        assert_eq!(pre.instructions.len(), 2);
+        for (k, start) in [(0, 7), (1, 12)] {
+            let Instruction::Phi { dest, ty, incoming } = &pre.instructions[k] else { panic!() };
+            assert!(matches!(entries[k].0, Operand::Value(x) if x == *dest));
+            assert_eq!(*ty, if k == 0 { IrType::I64 } else { IrType::Ptr });
+            let (last, fails) = incoming.split_last().unwrap();
+            assert!(fails.iter().all(|(o, _)| matches!(o, Operand::Value(x) if x.0 == start)));
+            // From the vector loop: a phi of its header.
+            let Operand::Value(left) = last.0 else { panic!() };
+            assert!(block_of(&func, last.1).instructions.iter().any(|i| matches!(i, Instruction::Phi { dest, .. } if *dest == left)));
+        }
+    }
+
+    #[test]
+    fn scaled_inner_counter_reads_whole_iterations() {
+        let mut func = matvec();
+        vectorize_function(&mut func, &mut 7);
+        // The inner iterations after the first are (bound - 1) >> 2, not
+        // bound - 1 steps of 4 bytes; the counter still steps by 4 (as does
+        // the vector loop's own, by four iterations).
+        assert!(new_insts(&func).into_iter().any(|i| matches!(i,
+            Instruction::BinOp { op: IrBinOp::LShr, rhs: Operand::Const(IrConst::I64(2)), ty: IrType::I64, .. })));
+        assert_eq!(new_insts(&func).into_iter().filter(|i| matches!(i,
+            Instruction::BinOp { op: IrBinOp::Add, rhs: Operand::Const(IrConst::I64(4)), ty: IrType::I64, .. })).count(), 2);
+        // One read range each for bias, the rows and vec, one store range.
+        let ule = new_insts(&func).into_iter().filter(|i| matches!(i, Instruction::Cmp { op: IrCmpOp::Ule, .. })).count();
+        assert_eq!(ule, 4 + 2 * 3);
+    }
+
+    #[test]
+    fn address_made_by_an_integer_add_is_an_address() {
+        // The multiplier is the inner bound (value 9), checked to be small.
+        let mut func = matvec_long(9);
+        assert_eq!(vectorize_function(&mut func, &mut 7), 1);
+        assert_eq!(all(&func).filter(|i| matches!(i, Instruction::Intrinsic { op: IntrinsicOp::VecGather4 { .. }, .. })).count(), 1);
+        // Any other 64-bit multiplier may wrap the address.
+        let mut func = matvec_long(8);
+        assert_eq!(vectorize_function(&mut func, &mut 7), 0);
+    }
+
+    #[test]
+    fn integer_add_types() {
+        let func = matvec_long(9);
+        let types = value_types(&func);
+        // (Of the pointer: 27 and 40; of integers: 61.)
+        assert_eq!([27, 40, 61].map(|n| types[&n]), [IrType::Ptr, IrType::Ptr, IrType::I64]);
+        let c = Operand::Const(IrConst::I64(8));
+        assert_eq!(ptr_step(&bin(90, IrBinOp::Add, v(27), c, IrType::I64), &types), Some((Value(27), 8)));
+        assert_eq!(ptr_step(&bin(90, IrBinOp::Add, c, v(27), IrType::I64), &types), Some((Value(27), 8)));
+        assert_eq!(ptr_step(&bin(90, IrBinOp::Add, v(20), c, IrType::I64), &types), None);
+        assert_eq!(ptr_step(&bin(90, IrBinOp::Sub, v(27), c, IrType::I64), &types), None);
+    }
+
+    #[test]
+    fn address_types_follow_long_chains_and_settle() {
+        // Blocks listed last to first, so each round types one more copy:
+        // v1 = copy v0, .., v20 = copy v19, and v30 = v20 + v21 (integer).
+        // v31 = v0 + v20 looks like pointer + integer until v20 is typed.
+        let mut func = ocean();
+        let copy = |d: u32| Instruction::Copy { dest: Value(d), src: v(d - 1) };
+        let block = |l, instructions: Vec<Instruction>| BasicBlock {
+            label: BlockId(l), instructions, terminator: Terminator::Return(None), source_spans: Vec::new(),
+        };
+        let add = bin(30, IrBinOp::Add, v(20), v(21), IrType::I64);
+        func.blocks = vec![block(0, vec![add.clone(), bin(31, IrBinOp::Add, v(0), v(20), IrType::I64)])];
+        func.blocks.extend((1..=20).rev().map(|d| block(d, vec![copy(d)])));
+        func.blocks.push(block(21, vec![
+            Instruction::ParamRef { dest: Value(0), param_idx: 0, ty: IrType::Ptr },
+            Instruction::ParamRef { dest: Value(21), param_idx: 1, ty: IrType::I64 },
+        ]));
+        let mut types = value_types(&func);
+        assert_eq!([1, 20, 30, 31].map(|n| types[&n]), [IrType::Ptr, IrType::Ptr, IrType::Ptr, IrType::I64]);
+        // An address sum not known as an address is not affine.
+        let cls: FxHashMap<u32, Cls> = [(21, Cls::VarInt)].into_iter().collect();
+        let aff: FxHashMap<u32, Aff> = [(21, Aff { stride: Some(4), bits: 34 })].into_iter().collect();
+        assert_eq!(affine(&add, &cls, &aff, &types).and_then(|a| a.stride), Some(4));
+        types.insert(30, IrType::I64);
+        assert!(affine(&add, &cls, &aff, &types).is_none());
+    }
+
+    #[test]
+    fn pointer_stepped_by_an_integer_add_is_taken() {
+        let mut func = matvec();
+        func.blocks[5].instructions[5] = bin(62, IrBinOp::Add, v(21), Operand::Const(IrConst::I64(4)), IrType::I64);
+        assert_eq!(vectorize_function(&mut func, &mut 7), 1);
+    }
+
+    #[test]
+    fn other_header_phis_are_kept() {
+        let c = |n: i64| Operand::Const(IrConst::I64(n));
+        let kept = |change: &dyn Fn(&mut IrFunction)| {
+            let mut func = matvec();
+            change(&mut func);
+            assert_eq!(vectorize_function(&mut func, &mut 7), 0);
+            assert_eq!(func.blocks.len(), 7);
+        };
+        // A pointer stepping backwards, by a variable, or from elsewhere.
+        kept(&|f| f.blocks[5].instructions[5] = gep(62, 21, c(-4)));
+        kept(&|f| f.blocks[5].instructions[5] = gep(62, 21, v(9)));
+        kept(&|f| f.blocks[5].instructions[5] = gep(62, 2, c(4)));
+        // A second integer.
+        kept(&|f| {
+            let Instruction::Phi { ty, .. } = &mut f.blocks[1].instructions[1] else { panic!() };
+            *ty = IrType::I64;
+        });
+        // An inner step that is not a power of two.
+        kept(&|f| f.blocks[4].instructions[6] = bin(47, IrBinOp::Add, v(31), c(12), IrType::I64));
     }
 
     #[test]

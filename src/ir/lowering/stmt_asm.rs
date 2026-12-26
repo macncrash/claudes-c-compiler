@@ -17,10 +17,24 @@ use crate::ir::reexports::{
     Operand,
     Value,
 };
-use crate::common::types::{AddressSpace, IrType};
+use crate::common::types::{AddressSpace, CType, IrType};
 use super::lower::Lowerer;
 use super::definitions::LValue;
 use crate::backend::inline_asm::{constraint_has_immediate_alt, constraint_is_memory_only, constraint_needs_address};
+
+/// A register output computed in a temporary, to be copied to the object it
+/// names once the asm has run (see `asm_output_temp`).
+struct AsmOutputCopy {
+    tmp: Value,
+    dest: Value,
+    kind: AsmCopyKind,
+}
+
+enum AsmCopyKind {
+    /// A vector, struct or union of this many bytes.
+    Aggregate(usize),
+    Scalar { ty: IrType, seg: AddressSpace, volatile: bool },
+}
 
 impl Lowerer {
     pub(super) fn lower_inline_asm_stmt(
@@ -40,6 +54,7 @@ impl Lowerer {
         let mut plus_input_types = Vec::new();
         let mut plus_input_segs = Vec::new();
         let mut plus_input_symbols: Vec<Option<String>> = Vec::new();
+        let mut output_copies: Vec<AsmOutputCopy> = Vec::new();
         for out in outputs {
             let mut constraint = out.constraint.clone();
             let name = out.name.clone();
@@ -67,9 +82,21 @@ impl Lowerer {
             let out_ty = self.asm_operand_ir_type(&self.expr_ctype(&out.expr));
             // Detect address space for memory operands (e.g., __seg_gs pointer dereferences)
             let out_seg = self.get_asm_operand_addr_space(&out.expr);
+            // Where a scalar "+" operand's current value is loaded from.
+            let mut load_ptr = None;
             let ptr = if let Some(lv) = self.lower_lvalue(&out.expr) {
-                match lv {
-                    LValue::Variable(v) | LValue::Address(v, _) => v,
+                let (dest, volatile) = match lv {
+                    LValue::Variable(v) => (v, false),
+                    LValue::Address(v, quals) => (v, quals.volatile),
+                };
+                match self.asm_output_temp(&out.expr, &constraint, dest, out_ty, out_seg, volatile) {
+                    Some(copy) => {
+                        let tmp = copy.tmp;
+                        load_ptr = Some(dest);
+                        output_copies.push(copy);
+                        tmp
+                    }
+                    None => dest,
                 }
             } else if let Expr::Identifier(ref var_name, _) = out.expr {
                 // Global register variables are pinned to specific hardware registers
@@ -156,7 +183,7 @@ impl Lowerer {
                     Operand::Value(ptr)
                 } else {
                     let cur_val = self.fresh_value();
-                    self.emit(Instruction::Load { dest: cur_val, ptr, ty: out_ty, seg_override: out_seg, volatile: false, alias: AliasClass::ANY });
+                    self.emit(Instruction::Load { dest: cur_val, ptr: load_ptr.unwrap_or(ptr), ty: out_ty, seg_override: out_seg, volatile: false, alias: AliasClass::ANY });
                     Operand::Value(cur_val)
                 };
                 ir_inputs.push((constraint.replace('+', "").to_string(), input_operand, name.clone()));
@@ -274,6 +301,7 @@ impl Lowerer {
                     self.lower_expr(&inp.expr)
                 }
             };
+            let val = self.asm_aggregate_input_temp(&inp.expr, &constraint, val, inp_ty);
             ir_inputs.push((constraint, val, name));
             operand_types.push(inp_ty);
             input_symbols.push(sym_name);
@@ -310,6 +338,87 @@ impl Lowerer {
         //   Store(const, alloca_v)          <-- dead store (to be removed)
         //   InlineAsm { outputs: [("=r", alloca_v)], inputs: [("rK", Const(0))], ... }
         self.eliminate_dead_stores_before_inline_asm(&ir_outputs, &ir_inputs);
+
+        for AsmOutputCopy { tmp, dest, kind } in output_copies {
+            match kind {
+                AsmCopyKind::Aggregate(size) => self.emit(Instruction::Memcpy { dest, src: tmp, size }),
+                AsmCopyKind::Scalar { ty, seg, volatile } => {
+                    let val = self.fresh_value();
+                    self.emit(Instruction::Load { dest: val, ptr: tmp, ty, seg_override: AddressSpace::Default, volatile: false, alias: AliasClass::ANY });
+                    self.emit(Instruction::Store { val: Operand::Value(val), ptr: dest, ty, seg_override: seg, volatile, alias: AliasClass::ANY });
+                }
+            }
+        }
+    }
+
+    /// Whether `ptr`, the address of `expr`, is the stack slot of a local.
+    /// The backends move a register operand to or from the slot of the value
+    /// they are given, which is the object itself only for a local: for any
+    /// other lvalue (`*p`, `s.v[i]`, a global) the slot holds its address.
+    fn is_local_slot(&self, expr: &Expr, ptr: Value) -> bool {
+        matches!(expr, Expr::Identifier(name, _) if self.get_local_alloca(name) == Some(ptr))
+    }
+
+    /// The size of an operand the asm takes in a register but lowering
+    /// handles by address: a vector, or a struct or union of a vector's size.
+    fn asm_aggregate_size(&self, ctype: &CType) -> Option<usize> {
+        match ctype {
+            CType::Vector(_, size) => Some(*size),
+            CType::Struct(_) | CType::Union(_) => Some(self.ctype_size(ctype)).filter(|size| matches!(size, 8 | 16)),
+            _ => None,
+        }
+    }
+
+    /// The temporary a register output goes through when `dest` is not a
+    /// local's own slot. A read-write aggregate is copied in here; the caller
+    /// loads a read-write scalar from `dest`. Scalars need this only on ARM,
+    /// where the backend stores a whole register whatever the type; the other
+    /// backends store a scalar of the right size through the address.
+    fn asm_output_temp(&mut self, expr: &Expr, constraint: &str, dest: Value, ty: IrType,
+                       seg: AddressSpace, volatile: bool) -> Option<AsmOutputCopy> {
+        let stripped = constraint.replace('+', "");
+        if constraint_needs_address(&stripped, self.is_riscv(), self.is_arm()) || self.is_local_slot(expr, dest) {
+            return None;
+        }
+        let ctype = self.expr_ctype(expr);
+        if let Some(size) = self.asm_aggregate_size(&ctype) {
+            let tmp = self.emit_entry_alloca(ty, size.max(ty.size()), 16, false);
+            if constraint.contains('+') {
+                self.emit(Instruction::Memcpy { dest: tmp, src: dest, size });
+            }
+            return Some(AsmOutputCopy { tmp, dest, kind: AsmCopyKind::Aggregate(size) });
+        }
+        let scalar = ctype.is_arithmetic() || matches!(ctype, CType::Pointer(..));
+        if !self.is_arm() || !scalar || ctype.is_complex() {
+            return None;
+        }
+        let tmp = self.emit_entry_alloca(ty, ty.size(), ty.align(), false);
+        // An F128 load rounds to double: copy its bytes.
+        let kind = if ty == IrType::F128 { AsmCopyKind::Aggregate(16) } else { AsmCopyKind::Scalar { ty, seg, volatile } };
+        Some(AsmOutputCopy { tmp, dest, kind })
+    }
+
+    /// Copy an aggregate register input that is not a local into a temporary,
+    /// whose slot then holds the object and not its address.
+    fn asm_aggregate_input_temp(&mut self, expr: &Expr, constraint: &str, val: Operand, ty: IrType) -> Operand {
+        let Operand::Value(src) = val else { return val };
+        if constraint_needs_address(constraint, self.is_riscv(), self.is_arm()) || self.is_local_slot(expr, src) {
+            return val;
+        }
+        let ctype = self.expr_ctype(expr);
+        let Some(size) = self.asm_aggregate_size(&ctype) else { return val };
+        // Some calls give the object packed in a register, not its address.
+        let by_address = match ctype {
+            CType::Vector(..) => !self.rhs_is_small_vector_call(expr, size),
+            _ => matches!(expr, Expr::Identifier(..) | Expr::Deref(..) | Expr::ArraySubscript(..)
+                | Expr::MemberAccess(..) | Expr::PointerMemberAccess(..)),
+        };
+        if !by_address {
+            return val;
+        }
+        let tmp = self.emit_entry_alloca(ty, size.max(ty.size()), 16, false);
+        self.emit(Instruction::Memcpy { dest: tmp, src, size });
+        Operand::Value(tmp)
     }
 
     /// Remove stores to write-only inline asm output allocas when the inline asm

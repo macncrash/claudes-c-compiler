@@ -885,8 +885,11 @@ fn emit_init_fini_arrays(cg: &mut dyn ArchCodegen, module: &IrModule, ptr_dir: s
         for (name, prio) in list {
             cg.state().emit("");
             match prio {
-                Some(p) => cg.state().emit_fmt(format_args!(".section .{}_array.{:05},\"aw\",@{}_array", kind, p, kind)),
-                None => cg.state().emit_fmt(format_args!(".section .{}_array,\"aw\",@{}_array", kind, kind)),
+                // GCC and Clang emit priority 65535 into the bare .init_array/.fini_array
+                // section so it interleaves with unprioritized constructors/destructors
+                // in declaration order.
+                Some(p) if p < 65535 => cg.state().emit_fmt(format_args!(".section .{kind}_array.{p:05},\"aw\",@{kind}_array")),
+                _ => cg.state().emit_fmt(format_args!(".section .{kind}_array,\"aw\",@{kind}_array")),
             }
             cg.state().emit_fmt(format_args!(".align {}", ptr_dir.align_arg(align)));
             cg.state().emit_fmt(format_args!("{} {}", ptr_dir.as_str(), name));

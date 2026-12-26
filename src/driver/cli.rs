@@ -33,8 +33,8 @@ impl Driver {
             Target::I686
         } else if binary_name.contains("x86") {
             Target::X86_64
-        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            // Plain `ccc` on Apple Silicon targets the host (arm64 Darwin).
+        } else if cfg!(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64")) {
+            // Plain `ccc` on Apple Silicon or arm64 Linux targets the host.
             Target::Aarch64
         } else {
             Target::X86_64

@@ -14,12 +14,28 @@ pub fn map_section_name(name: &str) -> &str {
     if name.starts_with(".data.") || name == ".data" { return ".data"; }
     if name.starts_with(".rodata.") || name == ".rodata" { return ".rodata"; }
     if name.starts_with(".bss.") || name == ".bss" { return ".bss"; }
-    if name.starts_with(".init_array") { return ".init_array"; }
-    if name.starts_with(".fini_array") { return ".fini_array"; }
+    if name.starts_with(".init_array.") || name == ".init_array" { return ".init_array"; }
+    if name.starts_with(".fini_array.") || name == ".fini_array" { return ".fini_array"; }
     if name.starts_with(".tbss.") || name == ".tbss" { return ".tbss"; }
     if name.starts_with(".tdata.") || name == ".tdata" { return ".tdata"; }
     if name.starts_with(".gcc_except_table") { return ".gcc_except_table"; }
     if name.starts_with(".eh_frame") { return ".eh_frame"; }
     if name.starts_with(".note.") { return name; }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_section_name;
+
+    #[test]
+    fn init_and_fini_arrays_match_exactly_or_with_a_dot() {
+        for base in [".init_array", ".fini_array"] {
+            assert_eq!(map_section_name(base), base);
+            assert_eq!(map_section_name(&format!("{base}.00101")), base);
+            for other in [format!("{base}_custom"), format!("{base}2")] {
+                assert_eq!(map_section_name(&other), other);
+            }
+        }
+    }
 }

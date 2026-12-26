@@ -476,6 +476,11 @@ impl Preprocessor {
                     "/usr/lib/gcc-cross/aarch64-linux-gnu/12/include",
                     "/usr/lib/gcc-cross/aarch64-linux-gnu/13/include",
                     "/usr/lib/gcc-cross/aarch64-linux-gnu/14/include",
+                    // Native GCC, on an arm64 host
+                    "/usr/lib/gcc/aarch64-linux-gnu/11/include",
+                    "/usr/lib/gcc/aarch64-linux-gnu/12/include",
+                    "/usr/lib/gcc/aarch64-linux-gnu/13/include",
+                    "/usr/lib/gcc/aarch64-linux-gnu/14/include",
                     "/usr/aarch64-linux-gnu/include",
                     "/usr/include/aarch64-linux-gnu",
                 ];

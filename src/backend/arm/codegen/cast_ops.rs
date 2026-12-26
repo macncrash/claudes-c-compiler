@@ -3,6 +3,8 @@
 use crate::ir::reexports::{Operand, Value};
 use crate::common::types::IrType;
 use crate::backend::cast::{CastKind, classify_cast};
+use crate::backend::f128_softfloat::F128SoftFloat;
+use crate::backend::generation::is_i128_type;
 use super::emit::{ArmCodegen, callee_saved_name, callee_saved_name_32};
 
 impl ArmCodegen {
@@ -175,6 +177,12 @@ impl ArmCodegen {
             return;
         }
         if crate::backend::f128_softfloat::f128_emit_cast(self, dest, src, from_ty, to_ty) {
+            return;
+        }
+        // i128 -> F128: the default would keep only the f64 approximation in x0.
+        if to_ty == IrType::F128 && is_i128_type(from_ty) {
+            self.emit_i128_to_f128_in_q0(src, from_ty.is_signed());
+            self.f128_store_result_and_truncate(dest);
             return;
         }
         if self.emit_int_cast_in_regs(dest, src, from_ty, to_ty) {

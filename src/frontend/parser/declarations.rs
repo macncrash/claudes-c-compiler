@@ -1130,14 +1130,15 @@ impl Parser {
                 }
             }
             Expr::Alignof(ts, _) => {
-                // Can't resolve typedef alignment at parse time
-                if Self::type_spec_has_typedef(ts) { return None; }
+                // Can't resolve typedef or struct/union layout alignment accurately at parse time
+                // (#pragma pack, ms_struct, bitfields, and typedef'd fields require sema's StructLayout).
+                if Self::type_spec_needs_sema_align(ts) { return None; }
                 Some(Self::alignof_type_spec(ts, tag_aligns) as i64)
             }
             // __alignof(type) returns preferred alignment (8 for long long/double on i686)
             Expr::GnuAlignof(ts, _) => {
-                // Can't resolve typedef alignment at parse time
-                if Self::type_spec_has_typedef(ts) { return None; }
+                // Can't resolve typedef or struct/union layout alignment accurately at parse time.
+                if Self::type_spec_needs_sema_align(ts) { return None; }
                 Some(Self::preferred_alignof_type_spec(ts, tag_aligns) as i64)
             }
             // __alignof__(expr): parser-level can't always determine type alignment
@@ -1179,11 +1180,13 @@ impl Parser {
     /// Check if a type specifier contains an unresolvable typedef name.
     /// Used to bail out of parser-level alignof/sizeof evaluation when the
     /// actual type can't be determined without typedef resolution.
-    fn type_spec_has_typedef(ts: &TypeSpecifier) -> bool {
+    fn type_spec_needs_sema_align(ts: &TypeSpecifier) -> bool {
         match ts {
-            TypeSpecifier::TypedefName(_) => true,
-            TypeSpecifier::Pointer(inner, _) => Self::type_spec_has_typedef(inner),
-            TypeSpecifier::Array(inner, _) => Self::type_spec_has_typedef(inner),
+            TypeSpecifier::TypedefName(_)
+            | TypeSpecifier::Struct(..)
+            | TypeSpecifier::Union(..) => true,
+            TypeSpecifier::Pointer(inner, _) => Self::type_spec_needs_sema_align(inner),
+            TypeSpecifier::Array(inner, _) => Self::type_spec_needs_sema_align(inner),
             _ => false,
         }
     }
