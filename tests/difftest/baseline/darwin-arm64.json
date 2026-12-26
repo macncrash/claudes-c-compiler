@@ -1,8 +1,8 @@
 {
  "meta": {
   "platform": "darwin-arm64",
-  "date": "2026-12-19",
-  "ccc_rev": "21cb0b1e",
+  "date": "2026-12-26",
+  "ccc_rev": "b636b425",
   "ccc_flags": [
    "-O2",
    "-w"
@@ -745,6 +745,9 @@
   "cases/asm_memory_operand_global": {
    "status": "pass"
   },
+  "cases/asm_register_operand_lvalues": {
+   "status": "pass"
+  },
   "cases/assign_call_result_to_member_array": {
    "status": "pass"
   },
@@ -1205,6 +1208,9 @@
    "status": "pass"
   },
   "cases/outer_loop_vectorize_and_alias_guard": {
+   "status": "pass"
+  },
+  "cases/outer_vec_stepped_and_alignof_static_assert": {
    "status": "pass"
   },
   "cases/overaligned_struct_args": {
@@ -6115,7 +6121,7 @@
   },
   "gcc-torture/return-addr": {
    "status": "wrong_output",
-   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16bba702f 0x16bba702f 0x16bba702f 0x16bba702f'"
+   "detail": "line 1: expected '0x16f2970c1 0x16f2970c1 0x16f2970c1 0x16f2970c1', got '0x16d7d2dcf 0x16d7d2dcf 0x16d7d2dcf 0x16d7d2dcf'"
   },
   "gcc-torture/scal-to-vec1": {
    "status": "pass"
@@ -6974,8 +6980,8 @@
    "status": "pass"
   },
   "llvm-tests/UnitTests/Vector/AArch64/aarch64_neon_intrinsics": {
-   "status": "compile_error",
-   "detail": "aarch64_neon_intrinsics.c:72276:15: error: expected ';' after expression before 'arg1'"
+   "status": "wrong_output",
+   "detail": "line 2: expected 'ReproInfo2 {semantics = \"saturating_add\", fnname = \"vqaddb_s8\", rettype = \"int8_t\", argtypes = \"[int', got 'Test result: PASSED'"
   },
   "llvm-tests/UnitTests/Vector/NEON/simple": {
    "status": "pass"
