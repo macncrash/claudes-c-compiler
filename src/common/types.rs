@@ -19,6 +19,12 @@ thread_local! {
     /// (long double == double, char* va_list, variadic args on the stack) and
     /// Mach-O assembly syntax.
     static TARGET_IS_DARWIN: Cell<bool> = const { Cell::new(false) };
+    /// Whether plain `char` is unsigned: by default on AArch64 Linux (AAPCS64),
+    /// or as -funsigned-char / -fsigned-char say.
+    static TARGET_CHAR_IS_UNSIGNED: Cell<bool> = const { Cell::new(false) };
+    /// Whether unnamed and zero-width bit-fields align the struct or union
+    /// they are in, as AAPCS64 has it (AArch64 Linux, not Darwin).
+    static TARGET_UNNAMED_BITFIELDS_ALIGN: Cell<bool> = const { Cell::new(false) };
     /// Whether this is a Linux kernel build, with its small stacks.
     static BUILDING_KERNEL: Cell<bool> = const { Cell::new(false) };
 }
@@ -40,6 +46,40 @@ pub fn set_target_is_darwin(is_darwin: bool) {
 /// Whether the target OS is Darwin (Apple arm64 ABI, Mach-O output).
 pub fn target_is_darwin() -> bool {
     TARGET_IS_DARWIN.with(|c| c.get())
+}
+
+/// The value of an unprefixed one-character constant whose byte is `byte`:
+/// it has type int but the value a plain `char` of that byte converts to,
+/// so '\xEF' is -17 where char is signed and 239 where it is not.
+pub fn char_constant_value(byte: u8) -> i32 {
+    if target_char_is_unsigned() { byte as i32 } else { byte as i8 as i32 }
+}
+
+/// Set whether plain `char` is unsigned.
+pub fn set_target_char_is_unsigned(is_unsigned: bool) {
+    TARGET_CHAR_IS_UNSIGNED.with(|c| c.set(is_unsigned));
+}
+
+/// Whether plain `char` is unsigned. It stays a type of its own either way
+/// (for `_Generic`, `__builtin_types_compatible_p`, diagnostics).
+pub fn target_char_is_unsigned() -> bool {
+    TARGET_CHAR_IS_UNSIGNED.with(|c| c.get())
+}
+
+/// Set whether unnamed and zero-width bit-fields align their struct or union.
+pub fn set_target_unnamed_bitfields_align(align: bool) {
+    TARGET_UNNAMED_BITFIELDS_ALIGN.with(|c| c.set(align));
+}
+
+/// Whether unnamed and zero-width bit-fields align their struct or union
+/// (AAPCS64, but not Apple's variant of it).
+pub fn target_unnamed_bitfields_align() -> bool {
+    TARGET_UNNAMED_BITFIELDS_ALIGN.with(|c| c.get())
+}
+
+/// Whether `wchar_t` is `unsigned int` (Linux AArch64 AAPCS64) rather than `int`.
+pub fn target_wchar_is_unsigned() -> bool {
+    target_unnamed_bitfields_align()
 }
 
 /// Set the target pointer size for the current thread (4 for i686/ILP32, 8 for LP64).
@@ -478,7 +518,7 @@ impl EnumType {
     pub fn underlying_type(&self) -> CType {
         let signed = self.variants.iter().any(|(_, v)| *v < 0);
         match (self.packed_size(), signed) {
-            (1, true) => CType::Char,
+            (1, true) => CType::signed_byte(),
             (1, false) => CType::UChar,
             (2, true) => CType::Short,
             (2, false) => CType::UShort,
@@ -534,6 +574,9 @@ pub struct StructLayout {
     pub size: usize,
     /// Required alignment of the struct.
     pub align: usize,
+    /// Natural alignment from members before any struct-level `__attribute__((aligned(N)))`.
+    /// Used by AAPCS64 C.10 / C.14, which ignores `aligned(N)` on the composite itself.
+    pub natural_align: usize,
     /// Whether this is a union (all fields at offset 0).
     pub is_union: bool,
     /// Whether this union has `__attribute__((transparent_union))`.
@@ -857,6 +900,7 @@ impl StructLayoutBuilder {
             fields: self.field_layouts,
             size,
             align: self.max_align,
+            natural_align: self.max_align,
             is_union: false,
             is_transparent_union: false,
         }
@@ -871,6 +915,7 @@ impl StructLayout {
             fields: Vec::new(),
             size: 0,
             align: 1,
+            natural_align: 1,
             is_union: false,
             is_transparent_union: false,
         }
@@ -882,6 +927,7 @@ impl StructLayout {
             fields: Vec::new(),
             size: 0,
             align: 1,
+            natural_align: 1,
             is_union: true,
             is_transparent_union: false,
         }
@@ -933,7 +979,7 @@ impl StructLayout {
     fn smallest_int_ctype_for_bytes(needed_bytes: usize, is_signed: bool) -> CType {
         if is_signed {
             match needed_bytes {
-                0..=1 => CType::Char,
+                0..=1 => CType::signed_byte(),
                 2 => CType::Short,
                 3..=4 => CType::Int,
                 _ => CType::LongLong,
@@ -985,11 +1031,21 @@ impl StructLayout {
                 b.layout_zero_width_bitfield(field.ty.align_ctx(ctx));
                 continue;
             }
+            // Under AAPCS64 it also raises the struct's alignment, and neither
+            // the packed attribute nor #pragma pack applies to it (as clang
+            // and GCC): { long long : 0; int x; } is 8 bytes.
+            if field.bit_width == Some(0) && target_unnamed_bitfields_align() {
+                let align = field.ty.align_ctx(ctx).max(field.alignment.unwrap_or(1));
+                b.max_align = b.max_align.max(align);
+                b.layout_zero_width_bitfield(align);
+                continue;
+            }
             // An unnamed bit-field's type places it but does not align the
             // struct (SysV psABI): { unsigned a : 10; long long : 10; } is 4.
+            // Under AAPCS64 it aligns the struct as a named one does: 8.
             let struct_align = b.max_align;
             let (field_align, field_size) = b.compute_field_alignment(field, ctx);
-            if field.name.is_empty() && field.bit_width.is_some_and(|w| w > 0) {
+            if field.name.is_empty() && field.bit_width.is_some_and(|w| w > 0) && !target_unnamed_bitfields_align() {
                 b.max_align = struct_align;
             }
 
@@ -1022,7 +1078,10 @@ impl StructLayout {
         for field in fields {
             let natural_align = field.ty.align_ctx(ctx);
             // Per-field alignment handling
-            let field_align = if field.is_packed {
+            let field_align = if field.bit_width == Some(0) && target_unnamed_bitfields_align() {
+                // AAPCS64: packing does not apply to a zero-width bit-field
+                natural_align.max(field.alignment.unwrap_or(1))
+            } else if field.is_packed {
                 // Per-field __attribute__((packed)) forces alignment to 1
                 1
             } else if let Some(explicit) = field.alignment {
@@ -1065,6 +1124,7 @@ impl StructLayout {
             fields: field_layouts,
             size,
             align: max_align,
+            natural_align: max_align,
             is_union: true,
             is_transparent_union: false,
         }
@@ -1300,8 +1360,8 @@ impl StructLayout {
     }
 
     /// AAPCS64 homogeneous floating-point aggregate classification: a struct
-    /// whose flattened members are 1-4 values of one float type (all float or
-    /// all double) and nothing else. Returns `RiscvFloatClass::Hfa`.
+    /// whose flattened members are 1-4 values of one float type (all float, all
+    /// double or all long double) and nothing else. Returns `RiscvFloatClass::Hfa`.
     ///
     /// A union is homogeneous when every member is, with one base type, and
     /// counts as many members as its largest (AAPCS64 5.9.5, as clang's
@@ -1351,11 +1411,12 @@ impl StructLayout {
         match ty {
             CType::Float => scalar(4, 1),
             CType::Double => scalar(8, 1),
-            CType::LongDouble if long_double_is_f64() => scalar(8, 1),
+            // Binary128 on Linux: a base type of its own, in q registers.
+            CType::LongDouble => scalar(if long_double_is_f64() { 8 } else { 16 }, 1),
             // A complex member counts as two members of its part type (AAPCS64 4.3.5).
             CType::ComplexFloat => scalar(4, 2),
             CType::ComplexDouble => scalar(8, 2),
-            CType::ComplexLongDouble if long_double_is_f64() => scalar(8, 2),
+            CType::ComplexLongDouble => scalar(if long_double_is_f64() { 8 } else { 16 }, 2),
             CType::Struct(key) | CType::Union(key) => {
                 let layout = ctx.get_struct_layout(key)?;
                 Self::hfa_members(&layout.fields, layout.is_union, base, ctx)
@@ -1935,7 +1996,21 @@ impl CType {
     }
 
     pub fn is_signed(&self) -> bool {
-        matches!(self, CType::Char | CType::SChar | CType::Short | CType::Int | CType::Long | CType::LongLong | CType::Int128)
+        match self {
+            CType::Char => !target_char_is_unsigned(),
+            _ => matches!(self, CType::SChar | CType::Short | CType::Int | CType::Long | CType::LongLong | CType::Int128),
+        }
+    }
+
+    /// The type of a signed one-byte value the compiler makes itself: plain
+    /// char where that is signed, else signed char.
+    pub fn signed_byte() -> CType {
+        if target_char_is_unsigned() { CType::SChar } else { CType::Char }
+    }
+
+    /// The underlying C type of `wchar_t` (`unsigned int` on Linux AArch64, `int` elsewhere).
+    pub fn wchar_type() -> CType {
+        if target_wchar_is_unsigned() { CType::UInt } else { CType::Int }
     }
 
     /// Whether this is an enum type, or a pointer to or array of one.
@@ -1975,7 +2050,7 @@ impl CType {
     pub fn vector_compare_result(&self) -> Option<CType> {
         let CType::Vector(elem, total_size) = self else { return None };
         let lane = match elem.size() {
-            1 => CType::Char,
+            1 => CType::signed_byte(),
             2 => CType::Short,
             4 => CType::Int,
             8 => CType::Long,
@@ -2034,8 +2109,11 @@ impl CType {
     /// Whether this is an unsigned integer type.
     /// Used by usual arithmetic conversions (C11 6.3.1.8).
     pub fn is_unsigned(&self) -> bool {
-        matches!(self, CType::Bool | CType::UChar | CType::UShort | CType::UInt
-            | CType::ULong | CType::ULongLong | CType::UInt128)
+        match self {
+            CType::Char => target_char_is_unsigned(),
+            _ => matches!(self, CType::Bool | CType::UChar | CType::UShort | CType::UInt
+                | CType::ULong | CType::ULongLong | CType::UInt128),
+        }
     }
 
     /// Integer conversion rank for C types (C11 6.3.1.1).
@@ -2432,6 +2510,7 @@ impl IrType {
         match ct {
             CType::Void => IrType::Void,
             CType::Bool => IrType::U8,
+            CType::Char if target_char_is_unsigned() => IrType::U8,
             CType::Char | CType::SChar => IrType::I8,
             CType::UChar => IrType::U8,
             CType::Short => IrType::I16,

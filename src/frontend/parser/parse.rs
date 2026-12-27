@@ -35,7 +35,7 @@ impl ModeKind {
             TypeSpecifier::UnsignedInt | TypeSpecifier::UnsignedLong
             | TypeSpecifier::UnsignedLongLong | TypeSpecifier::Unsigned
             | TypeSpecifier::UnsignedChar | TypeSpecifier::UnsignedShort
-        );
+        ) || (matches!(ts, TypeSpecifier::Char) && crate::common::types::target_char_is_unsigned());
         match self {
             ModeKind::QI => if is_unsigned { TypeSpecifier::UnsignedChar } else { TypeSpecifier::SignedChar },
             ModeKind::HI => if is_unsigned { TypeSpecifier::UnsignedShort } else { TypeSpecifier::Short },
@@ -1345,7 +1345,7 @@ impl Parser {
             | TypeSpecifier::UnsignedInt128
             | TypeSpecifier::Bool
             | TypeSpecifier::Pointer(_, _)
-        )
+        ) || (matches!(ts, TypeSpecifier::Char) && crate::common::types::target_char_is_unsigned())
     }
 
     /// Compute alignment (in bytes) for a type specifier.

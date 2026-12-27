@@ -681,12 +681,15 @@ impl Lowerer {
         // Build struct_arg_aligns: for each struct arg, record its alignment.
         // This is used by RISC-V to even-align register pairs for 2×XLEN-aligned structs
         // (e.g., struct containing long double with 16-byte alignment).
+        let use_natural = self.target == crate::backend::Target::Aarch64
+            && !crate::common::types::target_is_darwin();
         let struct_arg_aligns: Vec<Option<usize>> = args.iter().enumerate().map(|(i, a)| {
             struct_arg_sizes.get(i).copied().flatten()?;
             let ctype = self.get_expr_ctype(a);
             match ctype {
                 Some(ref ct @ CType::Struct(_)) | Some(ref ct @ CType::Union(_)) => {
-                    self.get_struct_layout_for_ctype(ct).map(|layout| layout.align)
+                    self.get_struct_layout_for_ctype(ct)
+                        .map(|layout| if use_natural { layout.natural_align } else { layout.align })
                 }
                 _ => None,
             }
@@ -746,7 +749,13 @@ impl Lowerer {
                 if size <= 16 || struct_arg_riscv_float_classes.get(i).copied().flatten().is_some() {
                     continue;
                 }
-                let align = struct_arg_aligns.get(i).copied().flatten().unwrap_or(8).max(8);
+                let align = args.get(i)
+                    .and_then(|a| self.get_expr_ctype(a))
+                    .and_then(|ct| self.get_struct_layout_for_ctype(&ct))
+                    .map(|l| l.align)
+                    .or_else(|| struct_arg_aligns.get(i).copied().flatten())
+                    .unwrap_or(8)
+                    .max(8);
                 let src = self.operand_to_value(*arg);
                 let copy = self.emit_entry_alloca(IrType::Ptr, size, align, false);
                 self.emit(Instruction::Memcpy { dest: copy, src, size });

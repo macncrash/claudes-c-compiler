@@ -582,6 +582,8 @@ impl Driver {
                 "-fno-data-sections" => self.data_sections = false,
                 "-fcommon" => self.fcommon = true,
                 "-fno-common" => self.fcommon = false,
+                "-funsigned-char" | "-fno-signed-char" => self.char_is_unsigned = Some(true),
+                "-fsigned-char" | "-fno-unsigned-char" => self.char_is_unsigned = Some(false),
                 "-fwrapv" => self.fwrapv = true,
                 "-fno-wrapv" => self.fwrapv = false,
                 "-fstrict-aliasing" => self.strict_aliasing = Some(true),

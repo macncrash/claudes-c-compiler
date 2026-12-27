@@ -9,7 +9,7 @@
 
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::source::Span;
-use crate::common::types::{AccessQuals, AddressSpace};
+use crate::common::types::{char_constant_value, AccessQuals, AddressSpace};
 
 /// Most elements a range designator covers. It is expanded here, one item per
 /// element, so [0 ... 0x7fffffffffff] would otherwise take all the memory there is.
@@ -998,7 +998,7 @@ impl Parser {
             Expr::ULongLiteral(val, _) => Some(*val as i64),
             Expr::LongLongLiteral(val, _) => Some(*val),
             Expr::ULongLongLiteral(val, _) => Some(*val as i64),
-            Expr::CharLiteral(val, _) => Some(*val as i64),
+            Expr::CharLiteral(val, _) => Some(char_constant_value(*val as u8) as i64),
             // Identifiers: look up enum constants if available
             Expr::Identifier(name, _) => {
                 enum_consts.and_then(|m| m.get(name.as_str()).copied())
@@ -1158,6 +1158,8 @@ impl Parser {
     fn is_unsigned_int_expr(expr: &Expr) -> bool {
         match expr {
             Expr::UIntLiteral(..) | Expr::ULongLiteral(..) | Expr::ULongLongLiteral(..) => true,
+            // Plain char promotes to int, signed or not: (char)1 > -1 holds.
+            Expr::Cast(TypeSpecifier::Char, _, _) => false,
             Expr::Cast(ts, _, _) => {
                 Self::is_unsigned_type_spec(ts)
             }

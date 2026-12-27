@@ -40,7 +40,8 @@ impl ArmCodegen {
             use_sysv_struct_classification: false,
             use_riscv_float_struct_classification: false,
             allow_struct_split_reg_stack: false,
-            align_struct_pairs: false,
+            // As align_i128_pairs, for a 16-byte aligned struct (AAPCS64 C.10).
+            align_struct_pairs: !crate::common::types::target_is_darwin(),
             sret_uses_dedicated_reg: true,
             variadic_args_on_stack: crate::common::types::target_is_darwin(),
             pack_stack_scalars: crate::common::types::target_is_darwin(),
@@ -297,8 +298,16 @@ impl ArmCodegen {
             return;
         }
 
-        self.emit_call_gp_to_temps(args, arg_classes, slot_adjust, needs_adjusted_load);
-        self.emit_call_fp_reg_args(args, arg_classes, arg_types, slot_adjust, needs_adjusted_load);
+        if arg_classes.iter().any(|c| matches!(c, CallArgClass::F128Reg { .. })) {
+            // An F128 argument may need a call to __extenddftf2, which may
+            // clobber the x9-x16 temporaries: load the FP registers first
+            // (staging the GP ones uses only x0 and the temporaries).
+            self.emit_call_fp_reg_args(args, arg_classes, arg_types, slot_adjust, needs_adjusted_load);
+            self.emit_call_gp_to_temps(args, arg_classes, slot_adjust, needs_adjusted_load);
+        } else {
+            self.emit_call_gp_to_temps(args, arg_classes, slot_adjust, needs_adjusted_load);
+            self.emit_call_fp_reg_args(args, arg_classes, arg_types, slot_adjust, needs_adjusted_load);
+        }
         self.emit_call_move_temps_to_arg_regs(args, arg_classes);
         self.emit_call_i128_reg_args(args, arg_classes, slot_adjust, needs_adjusted_load);
         self.emit_call_struct_byval_reg_args(args, arg_classes, slot_adjust, needs_adjusted_load);

@@ -815,11 +815,14 @@ impl Lexer {
             self.pos += 1; // skip closing '
         }
         let span = Span::new(start as u32, self.pos as u32, self.file_id);
-        // L'x' is a wchar_t (int), U'x' a char32_t (unsigned int), u'x' a
-        // char16_t (unsigned short: sizeof u'x' is 2).
+        // L'x' is a wchar_t (unsigned int on Linux AArch64, int elsewhere),
+        // U'x' a char32_t (unsigned int), u'x' a char16_t (unsigned short: sizeof u'x' is 2).
         match self.input[start] {
             b'U' => Token::new(TokenKind::UIntLiteral(value as u64), span),
             b'u' => Token::new(TokenKind::Char16Literal(value & 0xffff), span),
+            _ if crate::common::types::target_wchar_is_unsigned() => {
+                Token::new(TokenKind::UIntLiteral(value as u64), span)
+            }
             _ => Token::new(TokenKind::IntLiteral(value as i64), span),
         }
     }

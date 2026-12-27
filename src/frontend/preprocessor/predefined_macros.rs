@@ -464,8 +464,12 @@ impl Preprocessor {
                 self.define_simple_macro("__ARM_ALIGN_MAX_STACK_PWR", "16");
                 self.define_simple_macro("__AARCH64EL__", "1");
                 self.define_simple_macro("__AARCH64_CMODEL_SMALL__", "1");
-                // ARM: char is unsigned by default
+                // ARM: char and wchar_t are unsigned by default on Linux AAPCS64
                 self.define_simple_macro("__CHAR_UNSIGNED__", "1");
+                self.define_simple_macro("__WCHAR_UNSIGNED__", "1");
+                self.define_simple_macro("__WCHAR_TYPE__", "unsigned int");
+                self.define_simple_macro("__WCHAR_MAX__", "4294967295U");
+                self.define_simple_macro("__WCHAR_MIN__", "0U");
                 // Replace x86 include paths with aarch64 paths
                 self.system_include_paths.retain(|p| {
                     let s = p.to_string_lossy();
@@ -677,7 +681,7 @@ impl Preprocessor {
         for name in [
             "__linux__", "__linux", "linux", "__gnu_linux__",
             "__unix__", "__unix", "unix", "__ELF__",
-            "__CHAR_UNSIGNED__", "__float128", "__SIZEOF_FLOAT128__",
+            "__CHAR_UNSIGNED__", "__WCHAR_UNSIGNED__", "__float128", "__SIZEOF_FLOAT128__",
         ] {
             self.macros.undefine(name);
         }
@@ -708,6 +712,9 @@ impl Preprocessor {
             ("__UINT_FAST64_TYPE__", "long long unsigned int"),
             ("__WINT_TYPE__", "int"), ("__WINT_MAX__", "2147483647"),
             ("__WINT_MIN__", "(-2147483647-1)"),
+            // Darwin wchar_t is signed int (undoing Linux AArch64 unsigned int).
+            ("__WCHAR_TYPE__", "int"), ("__WCHAR_MAX__", "2147483647"),
+            ("__WCHAR_MIN__", "(-2147483647-1)"),
             // long double is IEEE double on Apple arm64.
             ("__SIZEOF_LONG_DOUBLE__", "8"),
             ("__LDBL_MANT_DIG__", "53"), ("__LDBL_DIG__", "15"),

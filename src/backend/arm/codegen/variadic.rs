@@ -1,7 +1,8 @@
 //! ArmCodegen: variadic function operations (va_arg, va_start, va_copy).
 
 use crate::ir::reexports::Value;
-use crate::common::types::{IrType, target_is_darwin};
+use crate::common::types::{EightbyteClass, IrType, target_is_darwin};
+use crate::backend::f128_softfloat::F128SoftFloat;
 use super::emit::{ArmCodegen, callee_saved_name};
 
 // On Apple arm64, va_list is a plain `char *` into the caller's stack argument
@@ -73,23 +74,21 @@ impl ArmCodegen {
             self.state.emit("    add w2, w2, #16");
             self.state.emit("    str w2, [x1, #28]");
             self.state.emit("    ldr q0, [x3]");
-            self.state.emit("    bl __trunctfdf2");
-            self.state.emit("    fmov x0, d0");
             self.state.emit_fmt(format_args!("    b {}", label_done));
 
             self.state.emit_fmt(format_args!("{}:", label_stack));
             self.state.emit("    ldr x3, [x1]");
             self.state.emit("    add x3, x3, #15");
             self.state.emit("    and x3, x3, #-16");
-            self.state.emit("    mov x4, x1");
             self.state.emit("    ldr q0, [x3]");
             self.state.emit("    add x3, x3, #16");
-            self.state.emit("    str x3, [x4]");
-            self.state.emit("    bl __trunctfdf2");
-            self.state.emit("    fmov x0, d0");
+            self.state.emit("    str x3, [x1]");
 
             self.state.emit_fmt(format_args!("{}:", label_done));
             self.state.reg_cache.invalidate_all();
+            // Keep all 16 bytes; x0 gets the double approximation.
+            self.f128_store_result_and_truncate(dest);
+            return;
         } else if is_fp {
             let label_id = self.state.next_label_id();
             let label_stack = format!(".Lva_stack_{}", label_id);
@@ -342,6 +341,83 @@ impl ArmCodegen {
         // ==== Done ====
         self.state.emit_fmt(format_args!("{}:", label_done));
         self.state.reg_cache.invalidate_all();
+    }
+
+    /// va_arg for a struct with its AAPCS64 class, which the lowering encodes
+    /// in `classes`: `n` Sse entries for a homogeneous aggregate of `n` floats
+    /// (or a short vector, n = 1), two Integer entries for another struct of
+    /// 16 bytes aligned to 16, and none for any other struct.
+    pub(super) fn emit_va_arg_struct_ex_impl(&mut self, dest_ptr: &Value, va_list_ptr: &Value, size: usize,
+                                             classes: &[EightbyteClass]) {
+        // Apple arm64: always on the stack (the lowering aligns the pointer).
+        if target_is_darwin() || classes.is_empty() || size == 0 {
+            self.emit_va_arg_struct_impl(dest_ptr, va_list_ptr, size);
+            return;
+        }
+        let hfa = classes.iter().all(|c| *c == EightbyteClass::Sse);
+        // Each HFA member has a 16-byte register save slot of its own.
+        let (member, top, offs, reg_bytes) = if hfa {
+            (size / classes.len(), 16, 28, classes.len() * 16)
+        } else {
+            (8, 8, 24, size.next_multiple_of(8))
+        };
+        let align16 = !hfa || member == 16;
+
+        let label_id = self.state.next_label_id();
+        let label_stack = format!(".Lva_struct_stack_{label_id}");
+        let label_done = format!(".Lva_struct_done_{label_id}");
+        self.load_va_list_ptr(va_list_ptr, "x1");
+        self.load_dest_ptr(dest_ptr, "x4");
+
+        // Wholly in registers, or wholly on the stack with the registers used
+        // up (the offset is stored even when it passes 0).
+        self.state.emit_fmt(format_args!("    ldrsw x2, [x1, #{offs}]"));
+        self.state.emit_fmt(format_args!("    tbz x2, #63, {label_stack}"));
+        if !hfa {
+            // An even register: the save area ends at x8, so round to 16.
+            self.state.emit("    add x2, x2, #15");
+            self.state.emit("    and x2, x2, #-16");
+        }
+        self.state.emit_fmt(format_args!("    add w3, w2, #{reg_bytes}"));
+        self.state.emit_fmt(format_args!("    str w3, [x1, #{offs}]"));
+        self.state.emit("    cmp w3, #0");
+        self.state.emit_fmt(format_args!("    b.gt {label_stack}"));
+        self.state.emit_fmt(format_args!("    ldr x5, [x1, #{top}]"));
+        self.state.emit("    add x5, x5, x2");
+        if hfa {
+            let reg = match member { 4 => "w6", 8 => "x6", _ => "q0" };
+            for k in 0..classes.len() {
+                self.state.emit_fmt(format_args!("    ldr {reg}, [x5, #{}]", k * 16));
+                self.state.emit_fmt(format_args!("    str {reg}, [x4, #{}]", k * member));
+            }
+        } else {
+            self.emit_va_struct_copy(size);
+        }
+        self.state.emit_fmt(format_args!("    b {label_done}"));
+
+        self.state.emit_fmt(format_args!("{label_stack}:"));
+        self.state.emit("    ldr x5, [x1]");
+        if align16 {
+            self.state.emit("    add x5, x5, #15");
+            self.state.emit("    and x5, x5, #-16");
+        }
+        self.emit_va_struct_copy(size);
+        self.state.emit_fmt(format_args!("    add x5, x5, #{}", size.next_multiple_of(if align16 { 16 } else { 8 })));
+        self.state.emit("    str x5, [x1]");
+
+        self.state.emit_fmt(format_args!("{label_done}:"));
+        self.state.reg_cache.invalidate_all();
+    }
+
+    /// Copy `size` bytes from [x5] to [x4] through x6.
+    fn emit_va_struct_copy(&mut self, size: usize) {
+        for off in (0..size / 8).map(|i| i * 8) {
+            self.state.emit_fmt(format_args!("    ldr x6, [x5, #{off}]"));
+            self.state.emit_fmt(format_args!("    str x6, [x4, #{off}]"));
+        }
+        if !size.is_multiple_of(8) {
+            self.emit_partial_struct_copy((size / 8 * 8) as i64, size % 8, "x5", "x4");
+        }
     }
 
     /// Load the va_list pointer into the specified register.

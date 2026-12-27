@@ -1522,8 +1522,20 @@ impl Lowerer {
                 } else {
                     Vec::new()
                 }
+            } else if self.target == Target::Aarch64 && !crate::common::types::target_is_darwin() {
+                // AAPCS64: which registers the struct is in, as the backend's
+                // emit_va_arg_struct_ex_impl reads it: one Sse per member of an
+                // HFA, two Integer for an even-aligned register pair.
+                use crate::common::types::{EightbyteClass, RiscvFloatClass};
+                let abi_align = self.get_struct_layout_for_ctype(ctype)
+                    .map_or(struct_align, |l| l.natural_align);
+                match self.hfa_class_of(ctype) {
+                    Some(RiscvFloatClass::Hfa { count, .. }) => vec![EightbyteClass::Sse; count],
+                    _ if abi_align >= 16 && struct_size == 16 => vec![EightbyteClass::Integer; 2],
+                    _ => Vec::new(),
+                }
             } else {
-                Vec::new() // AArch64 or >16 bytes on x86 = no eightbyte classes needed
+                Vec::new() // Apple arm64 or >16 bytes on x86 = no eightbyte classes needed
             };
 
             let ap_val = self.lower_va_list_pointer(ap_expr);
@@ -1754,6 +1766,19 @@ impl Lowerer {
                     crate::common::types::EightbyteClass::Sse,
                     crate::common::types::EightbyteClass::Sse,
                 ],
+            });
+            return Operand::Value(alloca);
+        }
+
+        // AAPCS64: an HFA of two members, wholly in FP registers or wholly on
+        // the stack (where a _Complex float is one 8-byte slot).
+        if self.target == Target::Aarch64 && !crate::common::types::target_is_darwin() {
+            let alloca = self.alloca_complex(ctype);
+            self.emit(Instruction::VaArgStruct {
+                dest_ptr: alloca,
+                va_list_ptr,
+                size: 2 * comp_ir_ty.size(),
+                eightbyte_classes: vec![crate::common::types::EightbyteClass::Sse; 2],
             });
             return Operand::Value(alloca);
         }

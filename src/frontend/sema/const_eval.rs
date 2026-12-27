@@ -18,7 +18,7 @@
 //! - Pointer arithmetic on global addresses
 //!   These remain in the lowerer since they require IR-level state.
 
-use crate::common::types::{AccessQuals, CType, builtin_types_compatible, has_pointer_level};
+use crate::common::types::{AccessQuals, CType, builtin_types_compatible, has_pointer_level, target_char_is_unsigned};
 use crate::common::const_arith;
 use crate::common::const_eval as shared_const_eval;
 use crate::ir::reexports::IrConst;
@@ -564,7 +564,7 @@ impl<'a> SemaConstEval<'a> {
     /// Note: This loses signedness info -- IrConst::I64 always maps to signed Long.
     fn ctype_from_ir_const(c: &IrConst) -> Option<CType> {
         match c {
-            IrConst::I8(_) => Some(CType::Char),
+            IrConst::I8(_) => Some(CType::signed_byte()),
             IrConst::I16(_) => Some(CType::Short),
             IrConst::I32(_) => Some(CType::Int),
             IrConst::I64(_) => Some(CType::Long),
@@ -637,6 +637,7 @@ impl<'a> SemaConstEval<'a> {
             CType::Float => IrConst::F32(fv as f32),
             CType::Double => IrConst::F64(fv),
             CType::LongDouble => IrConst::long_double_with_bytes(fv, *bytes),
+            CType::Char if target_char_is_unsigned() => IrConst::I32(f128_bytes_to_u64(bytes)? as u8 as i32),
             CType::Char | CType::SChar => IrConst::I8(f128_bytes_to_i64(bytes)? as i8),
             CType::UChar => IrConst::I32(f128_bytes_to_u64(bytes)? as u8 as i32),
             CType::Short => IrConst::I16(f128_bytes_to_i64(bytes)? as i16),
@@ -658,6 +659,7 @@ impl<'a> SemaConstEval<'a> {
             CType::Float => IrConst::F32(fv as f32),
             CType::Double => IrConst::F64(fv),
             CType::LongDouble => IrConst::long_double(fv),
+            CType::Char if target_char_is_unsigned() => IrConst::I32(fv as u8 as i32),
             CType::Char | CType::SChar => IrConst::I8(fv as i8),
             CType::UChar => IrConst::I32(fv as u8 as i32),
             CType::Short => IrConst::I16(fv as i16),

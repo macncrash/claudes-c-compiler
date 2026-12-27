@@ -2110,7 +2110,8 @@ impl ArmCodegen {
             }
         }
 
-        // Process F128 FP reg params: store full 16-byte f128, then f64 approx.
+        // Process F128 FP reg params: store the full 16 bytes. No library call
+        // here: x0-x7 may hold arguments a later ParamRef reads.
         for (i, _) in func.params.iter().enumerate() {
             let reg_idx = match param_classes[i] {
                 ParamClass::F128FpReg { reg_idx } => reg_idx,
@@ -2124,10 +2125,10 @@ impl ArmCodegen {
             self.state.emit_fmt(format_args!("    ldr q0, [sp, #{}]", fp_reg_off));
             self.emit_store_to_sp("q0", slot.0 + 128, "str");
             self.state.track_f128_self(dest_val.0);
-            self.state.emit("    bl __trunctfdf2");
-            self.state.emit("    fmov x0, d0");
         }
 
+        // q0 was the scratch register; a later ParamRef may read it.
+        self.state.emit("    ldr q0, [sp]");
         self.emit_add_sp(128);
     }
 
@@ -2607,6 +2608,7 @@ impl ArchCodegen for ArmCodegen {
         fn emit_va_start(&mut self, va_list_ptr: &Value) => emit_va_start_impl;
         fn emit_va_copy(&mut self, dest_ptr: &Value, src_ptr: &Value) => emit_va_copy_impl;
         fn emit_va_arg_struct(&mut self, dest_ptr: &Value, va_list_ptr: &Value, size: usize) => emit_va_arg_struct_impl;
+        fn emit_va_arg_struct_ex(&mut self, dest_ptr: &Value, va_list_ptr: &Value, size: usize, eightbyte_classes: &[crate::common::types::EightbyteClass]) => emit_va_arg_struct_ex_impl;
         // returns
         fn current_return_type(&self) -> IrType => current_return_type_impl;
         fn emit_return_i128_to_regs(&mut self) => emit_return_i128_to_regs_impl;

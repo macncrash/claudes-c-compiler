@@ -2391,6 +2391,7 @@ impl type_builder::TypeConvertContext for SemanticAnalyzer {
                 fields: Vec::new(),
                 size: 0,
                 align,
+                natural_align: 1,
                 is_union,
                 is_transparent_union: false,
             };

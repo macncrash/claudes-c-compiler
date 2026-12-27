@@ -164,7 +164,7 @@ pub(crate) fn encode_fcmp(operands: &[Operand]) -> Result<EncodeResult, String> 
     let ftype = if is_double { 0b01 } else { 0b00 };
 
     // FCMP Dn, #0.0
-    if operands.len() < 2 || matches!(operands.get(1), Some(Operand::Imm(0))) {
+    if operands.len() < 2 || is_float_zero(operands.get(1)) {
         let word = ((0b00011110 << 24) | (ftype << 22) | (1 << 21)) | (0b001000 << 10) | (rn << 5) | 0b01000;
         return Ok(EncodeResult::Word(word));
     }
@@ -197,14 +197,6 @@ pub(crate) fn encode_fcvt_rounding(operands: &[Operand], rmode: u32, opcode: u32
     let word = ((sf << 31) | (0b11110 << 24) | (ftype << 22)
         | (1 << 21) | (rmode << 19) | (opcode << 16)) | (rn << 5) | rd;
     Ok(EncodeResult::Word(word))
-}
-
-pub(crate) fn encode_ucvtf(operands: &[Operand]) -> Result<EncodeResult, String> {
-    encode_int_to_float(operands, false)
-}
-
-pub(crate) fn encode_scvtf(operands: &[Operand]) -> Result<EncodeResult, String> {
-    encode_int_to_float(operands, true)
 }
 
 pub(crate) fn encode_int_to_float(operands: &[Operand], is_signed: bool) -> Result<EncodeResult, String> {

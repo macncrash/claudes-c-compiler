@@ -358,7 +358,7 @@ fn pp_char_constant(bytes: &[u8], i: &mut usize, prefix: u8) -> (i64, bool) {
         b'L' => (first as i32 as i64, false),
         b'u' => ((first & 0xffff) as i64, false),
         b'U' => (first as i64, true),
-        _ if units.len() <= 1 => (first as u8 as i8 as i64, false),
+        _ if units.len() <= 1 => (crate::common::types::char_constant_value(first as u8) as i64, false),
         _ => (units.iter().fold(0i32, |a, &u| (a << 8) | (u as u8 as i32)) as i64, false),
     }
 }

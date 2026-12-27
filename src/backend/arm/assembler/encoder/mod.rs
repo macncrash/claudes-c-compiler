@@ -273,7 +273,7 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "sdiv" => encode_div(operands, false),
         "umulh" => encode_umulh(operands),
         "smulh" => encode_smulh(operands),
-        "neg" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
+        "neg" => if is_simd_operand(operands, 0) {
             encode_neon_two_misc(operands, 1, 0b01011)
         } else { encode_neg(operands) },
         "negs" => encode_negs(operands),
@@ -380,12 +380,10 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "fsub" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
             encode_neon_float_three_same(operands, 0, 1, 0b11010)
         } else { encode_fp_arith(operands, 0b0011) },
-        "fmul" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
-                encode_neon_float_elem(operands, 0, 0b1001)
-            } else {
-                encode_neon_float_three_same(operands, 1, 0, 0b11011)
-            }
+        "fmul" => if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
+            encode_neon_float_elem(operands, 0, 0b1001)
+        } else if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
+            encode_neon_float_three_same(operands, 1, 0, 0b11011)
         } else { encode_fp_arith(operands, 0b0000) },
         "fdiv" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
             encode_neon_float_three_same(operands, 1, 0, 0b11111)
@@ -437,26 +435,26 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "fnmadd" => encode_fnmadd_fnmsub(operands, false),
         "fnmsub" => encode_fnmadd_fnmsub(operands, true),
         "fcmp" => encode_fcmp(operands),
-        "fcvtzs" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_float_two_misc(operands, 0, 1, 0b11011)
-        } else { encode_fcvt_rounding(operands, 0b11, 0b000) },
-        "fcvtzu" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_float_two_misc(operands, 1, 1, 0b11011)
-        } else { encode_fcvt_rounding(operands, 0b11, 0b001) },
-        "fcvtas" => encode_fcvt_rounding(operands, 0b00, 0b100),
-        "fcvtau" => encode_fcvt_rounding(operands, 0b00, 0b101),
-        "fcvtns" => encode_fcvt_rounding(operands, 0b00, 0b000),
-        "fcvtnu" => encode_fcvt_rounding(operands, 0b00, 0b001),
-        "fcvtms" => encode_fcvt_rounding(operands, 0b10, 0b000),
-        "fcvtmu" => encode_fcvt_rounding(operands, 0b10, 0b001),
-        "fcvtps" => encode_fcvt_rounding(operands, 0b01, 0b000),
-        "fcvtpu" => encode_fcvt_rounding(operands, 0b01, 0b001),
-        "ucvtf" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_float_two_misc(operands, 1, 0, 0b11101)
-        } else { encode_ucvtf(operands) },
-        "scvtf" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_float_two_misc(operands, 0, 0, 0b11101)
-        } else { encode_scvtf(operands) },
+        "fcvtzs" => if operands.len() == 3 {
+            encode_fixed_point_convert(operands, 0, false)
+        } else {
+            encode_fcvt_to_int(operands, 0, 1, 0b11011, 0b11, 0b000)
+        },
+        "fcvtzu" => if operands.len() == 3 {
+            encode_fixed_point_convert(operands, 1, false)
+        } else {
+            encode_fcvt_to_int(operands, 1, 1, 0b11011, 0b11, 0b000)
+        },
+        "fcvtas" => encode_fcvt_to_int(operands, 0, 0, 0b11100, 0b00, 0b100),
+        "fcvtau" => encode_fcvt_to_int(operands, 1, 0, 0b11100, 0b00, 0b100),
+        "fcvtns" => encode_fcvt_to_int(operands, 0, 0, 0b11010, 0b00, 0b000),
+        "fcvtnu" => encode_fcvt_to_int(operands, 1, 0, 0b11010, 0b00, 0b000),
+        "fcvtms" => encode_fcvt_to_int(operands, 0, 0, 0b11011, 0b10, 0b000),
+        "fcvtmu" => encode_fcvt_to_int(operands, 1, 0, 0b11011, 0b10, 0b000),
+        "fcvtps" => encode_fcvt_to_int(operands, 0, 1, 0b11010, 0b01, 0b000),
+        "fcvtpu" => encode_fcvt_to_int(operands, 1, 1, 0b11010, 0b01, 0b000),
+        "ucvtf" => encode_int_convert_to_float(operands, 1),
+        "scvtf" => encode_int_convert_to_float(operands, 0),
         "fcvt" => encode_fcvt_precision(operands),
         "fcvtl" => encode_neon_fcvtl(operands, false),
         "fcvtl2" => encode_neon_fcvtl(operands, true),
@@ -475,25 +473,53 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         },
         "frecps" => encode_neon_float_three_same(operands, 0, 0, 0b11111),
         "frsqrts" => encode_neon_float_three_same(operands, 0, 1, 0b11111),
-        "fcmeq" => if matches!(operands.get(2), Some(Operand::Imm(0))) {
-            encode_neon_float_cmp_zero(operands, 0, 0, 0b01101)
+        "fcmeq" => if is_float_zero(operands.get(2)) {
+            encode_neon_float_cmp_zero(operands, 0, 0b01101)
         } else {
             encode_neon_float_three_same(operands, 0, 0, 0b11100)
         },
-        "fcmge" => if matches!(operands.get(2), Some(Operand::Imm(0))) {
-            encode_neon_float_cmp_zero(operands, 1, 0, 0b01100)
+        "fcmge" => if is_float_zero(operands.get(2)) {
+            encode_neon_float_cmp_zero(operands, 1, 0b01100)
         } else {
             encode_neon_float_three_same(operands, 1, 0, 0b11100)
         },
-        "fcmgt" => if matches!(operands.get(2), Some(Operand::Imm(0))) {
-            encode_neon_float_cmp_zero(operands, 0, 1, 0b01100)
+        "fcmgt" => if is_float_zero(operands.get(2)) {
+            encode_neon_float_cmp_zero(operands, 0, 0b01100)
         } else {
             encode_neon_float_three_same(operands, 1, 1, 0b11100)
         },
-        "fcmle" => encode_neon_float_cmp_zero(operands, 1, 0, 0b01101),
-        "fcmlt" => encode_neon_float_cmp_zero(operands, 0, 1, 0b01101),
+        "fcmle" => encode_neon_float_cmp_zero(operands, 1, 0b01101),
+        "fcmlt" => encode_neon_float_cmp_zero(operands, 0, 0b01110),
         "facge" => encode_neon_float_three_same(operands, 1, 0, 0b11101),
         "facgt" => encode_neon_float_three_same(operands, 1, 1, 0b11101),
+
+        // AdvSIMD forms with shared vector/scalar encoders
+        "fabd" => encode_neon_float_three_same(operands, 1, 1, 0b11010),
+        "fmulx" => if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
+            encode_neon_float_elem(operands, 1, 0b1001)
+        } else {
+            encode_neon_float_three_same(operands, 0, 0, 0b11011)
+        },
+        "fmaxp" => encode_neon_fminmax_pairwise(operands, false, 0b11110, 0b01111),
+        "fminp" => encode_neon_fminmax_pairwise(operands, true, 0b11110, 0b01111),
+        "fmaxnmp" => encode_neon_fminmax_pairwise(operands, false, 0b11000, 0b01100),
+        "fminnmp" => encode_neon_fminmax_pairwise(operands, true, 0b11000, 0b01100),
+        "fmaxv" => encode_neon_float_across(operands, false, 0b01111),
+        "fminv" => encode_neon_float_across(operands, true, 0b01111),
+        "fmaxnmv" => encode_neon_float_across(operands, false, 0b01100),
+        "fminnmv" => encode_neon_float_across(operands, true, 0b01100),
+        "frecpe" => encode_neon_float_two_misc(operands, 0, 1, 0b11101),
+        "frsqrte" => encode_neon_float_two_misc(operands, 1, 1, 0b11101),
+        "urecpe" => encode_neon_int_estimate(operands, 0),
+        "ursqrte" => encode_neon_int_estimate(operands, 1),
+        "suqadd" => encode_neon_two_misc(operands, 0, 0b00011),
+        "usqadd" => encode_neon_two_misc(operands, 1, 0b00011),
+        "fcvtxn" => encode_neon_fcvtxn(operands, false),
+        "fcvtxn2" => encode_neon_fcvtxn(operands, true),
+        "shll" => encode_neon_shll_full(operands, false),
+        "shll2" => encode_neon_shll_full(operands, true),
+        "smov" => encode_neon_smov(operands),
+        "sqshlu" => encode_neon_shift_left_imm(operands, 1, 0b01100),
 
         // NEON/SIMD
         "cnt" => encode_cnt(operands),
@@ -579,30 +605,22 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "rev32" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
             encode_neon_two_misc(operands, 1, 0b00000)
         } else { encode_rev32(operands) },
-        "saddlp" => encode_neon_two_misc(operands, 0, 0b00010),
-        "uaddlp" => encode_neon_two_misc(operands, 1, 0b00010),
-        "sadalp" => encode_neon_two_misc(operands, 0, 0b00110),
-        "uadalp" => encode_neon_two_misc(operands, 1, 0b00110),
+        "saddlp" => encode_neon_pairwise_long(operands, 0, 0b00010),
+        "uaddlp" => encode_neon_pairwise_long(operands, 1, 0b00010),
+        "sadalp" => encode_neon_pairwise_long(operands, 0, 0b00110),
+        "uadalp" => encode_neon_pairwise_long(operands, 1, 0b00110),
         "sqxtun" => encode_neon_two_misc_narrow(operands, 1, 0b10010, false),
         "sqxtun2" => encode_neon_two_misc_narrow(operands, 1, 0b10010, true),
-        "sqabs" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_two_misc(operands, 0, 0b00111)
-        } else {
-            encode_neon_scalar_two_misc(operands, 0, 0b00111)
-        },
-        "sqneg" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_two_misc(operands, 0, 0b01000)
-        } else {
-            encode_neon_scalar_two_misc(operands, 0, 0b01000)
-        },
+        "sqabs" => encode_neon_two_misc(operands, 0, 0b00111),
+        "sqneg" => encode_neon_two_misc(operands, 1, 0b00111),
         // Compare to zero forms
         "cmlt" => encode_neon_cmp_zero(operands, 0, 0b01010),  // CMLT #0
         "cmle" => encode_neon_cmp_zero(operands, 1, 0b01001),  // CMLE #0
         // NEON shift right narrow
-        "shrn" => encode_neon_shrn(operands, 0b100001, false),
-        "shrn2" => encode_neon_shrn(operands, 0b100001, true),
-        "rshrn" => encode_neon_shrn(operands, 0b100011, false),
-        "rshrn2" => encode_neon_shrn(operands, 0b100011, true),
+        "shrn" => encode_neon_shift_narrow(operands, 0, 0b10000, false),
+        "shrn2" => encode_neon_shift_narrow(operands, 0, 0b10000, true),
+        "rshrn" => encode_neon_shift_narrow(operands, 0, 0b10001, false),
+        "rshrn2" => encode_neon_shift_narrow(operands, 0, 0b10001, true),
         // NEON shift right accumulate and rounding shift right
         "srshr" => encode_neon_shift_right(operands, 0, 0b001001),
         "urshr" => encode_neon_shift_right(operands, 1, 0b001001),
@@ -634,20 +652,16 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "rsubhn" => encode_neon_three_diff_narrow(operands, 1, 0b0110, false),
         "rsubhn2" => encode_neon_three_diff_narrow(operands, 1, 0b0110, true),
         // NEON sat shift right narrow
-        "sqshrn" => if matches!(operands.first(), Some(Operand::RegArrangement { .. })) {
-            encode_neon_qshrn(operands, 0, false, false)
-        } else {
-            encode_neon_scalar_qshrn(operands, 0, false)
-        },
-        "sqshrn2" => encode_neon_qshrn(operands, 0, false, true),
-        "uqshrn" => encode_neon_qshrn(operands, 1, false, false),
-        "uqshrn2" => encode_neon_qshrn(operands, 1, false, true),
-        "sqrshrn" => encode_neon_qshrn(operands, 0, true, false),
-        "sqrshrn2" => encode_neon_qshrn(operands, 0, true, true),
-        "uqrshrn" => encode_neon_qshrn(operands, 1, true, false),
-        "uqrshrn2" => encode_neon_qshrn(operands, 1, true, true),
-        "sqrshrun" => encode_neon_sqshrun(operands, true, false),
-        "sqrshrun2" => encode_neon_sqshrun(operands, true, true),
+        "sqshrn" => encode_neon_shift_narrow(operands, 0, 0b10010, false),
+        "sqshrn2" => encode_neon_shift_narrow(operands, 0, 0b10010, true),
+        "uqshrn" => encode_neon_shift_narrow(operands, 1, 0b10010, false),
+        "uqshrn2" => encode_neon_shift_narrow(operands, 1, 0b10010, true),
+        "sqrshrn" => encode_neon_shift_narrow(operands, 0, 0b10011, false),
+        "sqrshrn2" => encode_neon_shift_narrow(operands, 0, 0b10011, true),
+        "uqrshrn" => encode_neon_shift_narrow(operands, 1, 0b10011, false),
+        "uqrshrn2" => encode_neon_shift_narrow(operands, 1, 0b10011, true),
+        "sqrshrun" => encode_neon_shift_narrow(operands, 1, 0b10001, false),
+        "sqrshrun2" => encode_neon_shift_narrow(operands, 1, 0b10001, true),
         // NEON permute: TRN1/TRN2
         "trn1" => encode_neon_zip_uzp(operands, 0b010, false),
         "trn2" => encode_neon_zip_uzp(operands, 0b110, false),
@@ -655,13 +669,13 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "ld2r" => encode_neon_ldnr(operands, 2),
         "ld3r" => encode_neon_ldnr(operands, 3),
         "ld4r" => encode_neon_ldnr(operands, 4),
-        "ushr" => encode_neon_ushr(operands),
-        "sshr" => encode_neon_sshr(operands),
-        "shl" => encode_neon_shl(operands),
-        "sli" => encode_neon_sli(operands),
-        "sri" => encode_neon_sri(operands),
+        "ushr" => encode_neon_shift_right(operands, 1, 0b000001),
+        "sshr" => encode_neon_shift_right(operands, 0, 0b000001),
+        "shl" => encode_neon_shift_left_imm(operands, 0, 0b01010),
+        "sli" => encode_neon_shift_left_imm(operands, 1, 0b01010),
+        "sri" => encode_neon_shift_right(operands, 1, 0b010001),
         "ext" => encode_neon_ext(operands),
-        "addv" => encode_neon_addv(operands),
+        "addv" => encode_neon_across(operands, 0, 0b11011),
         "umaxv" => encode_neon_across(operands, 1, 0b01010),
         "uminv" => encode_neon_across(operands, 1, 0b11010),
         "smaxv" => encode_neon_across(operands, 0, 0b01010),
@@ -720,11 +734,11 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         },
         "pmul" => encode_neon_pmul(operands),
         "mla" => if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
-            encode_neon_elem(operands, 0, 0b0000)
-        } else { encode_neon_mla(operands) },
+            encode_neon_elem(operands, 1, 0b0000)
+        } else { encode_neon_three_same(operands, 0, 0b10010) },
         "mls" => if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
-            encode_neon_elem(operands, 0, 0b0100)
-        } else { encode_neon_mls(operands) },
+            encode_neon_elem(operands, 1, 0b0100)
+        } else { encode_neon_three_same(operands, 1, 0b10010) },
         "rev64" => encode_neon_rev64(operands),
         "tbl" => encode_neon_tbl(operands),
         "tbx" => encode_neon_tbx(operands),
@@ -754,18 +768,18 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         "usubl2" => encode_neon_three_diff(operands, 1, 0b0010, true),
         "ssubl" => encode_neon_three_diff(operands, 0, 0b0010, false),
         "ssubl2" => encode_neon_three_diff(operands, 0, 0b0010, true),
-        "usubw" => encode_neon_three_diff(operands, 1, 0b0011, false),
-        "usubw2" => encode_neon_three_diff(operands, 1, 0b0011, true),
-        "ssubw" => encode_neon_three_diff(operands, 0, 0b0011, false),
-        "ssubw2" => encode_neon_three_diff(operands, 0, 0b0011, true),
+        "usubw" => encode_neon_three_diff_wide(operands, 1, 0b0011, false),
+        "usubw2" => encode_neon_three_diff_wide(operands, 1, 0b0011, true),
+        "ssubw" => encode_neon_three_diff_wide(operands, 0, 0b0011, false),
+        "ssubw2" => encode_neon_three_diff_wide(operands, 0, 0b0011, true),
         "uaddl" => encode_neon_three_diff(operands, 1, 0b0000, false),
         "uaddl2" => encode_neon_three_diff(operands, 1, 0b0000, true),
         "saddl" => encode_neon_three_diff(operands, 0, 0b0000, false),
         "saddl2" => encode_neon_three_diff(operands, 0, 0b0000, true),
-        "uaddw" => encode_neon_three_diff(operands, 1, 0b0001, false),
-        "uaddw2" => encode_neon_three_diff(operands, 1, 0b0001, true),
-        "saddw" => encode_neon_three_diff(operands, 0, 0b0001, false),
-        "saddw2" => encode_neon_three_diff(operands, 0, 0b0001, true),
+        "uaddw" => encode_neon_three_diff_wide(operands, 1, 0b0001, false),
+        "uaddw2" => encode_neon_three_diff_wide(operands, 1, 0b0001, true),
+        "saddw" => encode_neon_three_diff_wide(operands, 0, 0b0001, false),
+        "saddw2" => encode_neon_three_diff_wide(operands, 0, 0b0001, true),
         "umlal" => {
             if matches!(operands.get(2), Some(Operand::RegLane { .. })) {
                 encode_neon_elem_long(operands, 1, 0b0010, false)
@@ -838,8 +852,8 @@ pub fn encode_instruction(mnemonic: &str, operands: &[Operand], raw_operands: &s
         }
 
         // NEON saturating shift right narrow
-        "sqshrun" => encode_neon_sqshrun(operands, false, false),
-        "sqshrun2" => encode_neon_sqshrun(operands, false, true),
+        "sqshrun" => encode_neon_shift_narrow(operands, 1, 0b10000, false),
+        "sqshrun2" => encode_neon_shift_narrow(operands, 1, 0b10000, true),
 
         // NEON extend long (aliases for USHLL/SSHLL #0)
         "uxtl" => encode_neon_xtl(operands, 1, false),

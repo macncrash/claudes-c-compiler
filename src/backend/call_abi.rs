@@ -275,8 +275,8 @@ pub struct CallAbiConfig {
     pub allow_struct_split_reg_stack: bool,
     /// Whether 2-register structs with >XLEN alignment must start at an even register.
     /// RISC-V psABI: true (2×XLEN-aligned composites require even-aligned register pairs).
-    /// ARM AAPCS64: false (composite types never require even-aligned pairs; only
-    /// fundamental types like __int128 do, which is handled by align_i128_pairs).
+    /// ARM AAPCS64 (C.10): true, a composite aligned to 16 starts at an even
+    /// register as an __int128 does. Apple arm64: false.
     pub align_struct_pairs: bool,
     /// Whether sret (struct return) uses a dedicated register (x8 on AArch64) instead of
     /// consuming a regular GP argument register slot. When true, the classification must
@@ -413,6 +413,27 @@ struct CoreClassification {
     classes: Vec<CoreArgClass>,
     /// Final GP register index after classifying all arguments (capped at max_int_regs).
     int_reg_idx: usize,
+    /// Final FP register index, likewise.
+    float_reg_idx: usize,
+}
+
+/// Whether an aggregate is an HFA of 16-byte members (Linux long doubles) or a
+/// 16-byte short vector, which starts at a 16-byte boundary on the stack
+/// (AAPCS64 C.4). A vector argument carries no `struct_align` to tell by.
+fn is_quad_hfa(class: Option<crate::common::types::RiscvFloatClass>, config: &CallAbiConfig) -> bool {
+    config.use_hfa_classification && !config.pack_stack_scalars
+        && matches!(class, Some(crate::common::types::RiscvFloatClass::Hfa { elem_size: 16, .. }))
+}
+
+/// Whether argument `i` is one half of a `_Complex float` split in two (see
+/// `complex_pair_class`) that takes 4 bytes when passed on the stack: the
+/// value is one 8-byte aggregate there (AAPCS64 C.4), not two 8-byte slots.
+/// (Apple arm64 gets the same layout from `pack_stack_scalars`.)
+fn is_packed_complex_half(args: &[ArgInfo<'_>], i: usize, config: &CallAbiConfig) -> bool {
+    let real_half = |a: &ArgInfo<'_>| a.is_float && a.struct_size.is_none()
+        && matches!(a.riscv_float_class, Some(crate::common::types::RiscvFloatClass::Hfa { count: 2, elem_size: 4 }));
+    config.use_hfa_classification && !config.pack_stack_scalars
+        && (real_half(&args[i]) || (i > 0 && real_half(&args[i - 1])))
 }
 
 /// Core ABI classification algorithm shared by both caller and callee paths.
@@ -433,6 +454,8 @@ fn classify_args_core(
     // one lower. Without this an argument that overflowed for another reason
     // (an HFA once the FP registers ran out) was moved into x7.
     let max_int = config.max_int_regs + usize::from(sret_dedicated);
+    // Whether GP index `idx` is an odd-numbered register, given that shift.
+    let odd_reg = |idx: usize| !(idx + usize::from(sret_dedicated)).is_multiple_of(2);
     let mut result = Vec::with_capacity(args.len());
     let mut int_idx = 0usize;
     let mut float_idx = 0usize;
@@ -544,10 +567,10 @@ fn classify_args_core(
                 if !classified {
                     let regs_needed = if size <= slot_size { 1 } else { size.div_ceil(slot_size) };
                     // RISC-V psABI: 2×XLEN-aligned structs must start at even register.
-                    // Note: ARM AAPCS64 does NOT require even-aligned pairs for composites.
+                    // AAPCS64 C.10 has the same rule; Apple arm64 does not.
                     if regs_needed == 2 && config.align_struct_pairs {
                         let struct_align = info.struct_align.unwrap_or(slot_size);
-                        if struct_align > slot_size && !int_idx.is_multiple_of(2) {
+                        if struct_align > slot_size && odd_reg(int_idx) {
                             int_idx += 1; // skip to even register
                         }
                     }
@@ -574,7 +597,7 @@ fn classify_args_core(
                 result.push(CoreArgClass::LargeStructStack { size });
             }
         } else if info.is_i128 {
-            if config.align_i128_pairs && !int_idx.is_multiple_of(2) {
+            if config.align_i128_pairs && odd_reg(int_idx) {
                 int_idx += 1;
             }
             if int_idx + 1 < max_int {
@@ -593,7 +616,7 @@ fn classify_args_core(
                     result.push(CoreArgClass::F128Stack);
                 }
             } else if config.f128_in_gp_pairs {
-                if config.align_i128_pairs && !int_idx.is_multiple_of(2) {
+                if config.align_i128_pairs && odd_reg(int_idx) {
                     int_idx += 1;
                 }
                 if int_idx + 1 < max_int {
@@ -619,7 +642,7 @@ fn classify_args_core(
         }
     }
 
-    CoreClassification { classes: result, int_reg_idx: int_idx }
+    CoreClassification { classes: result, int_reg_idx: int_idx, float_reg_idx: float_idx }
 }
 
 // ---------------------------------------------------------------------------
@@ -685,7 +708,8 @@ pub fn classify_call_args_with_sret(
 
     // Convert CoreArgClass -> CallArgClass (drop by-ref variants that only appear
     // when large_struct_by_ref is true, which maps to IntReg/Stack on the caller side).
-    core.classes.into_iter().map(|c| match c {
+    core.classes.into_iter().enumerate().map(|(i, c)| match c {
+        CoreArgClass::Stack if is_packed_complex_half(&arg_infos, i, config) => CallArgClass::StackPacked { size: 4 },
         CoreArgClass::IntReg { reg_idx } => CallArgClass::IntReg { reg_idx },
         CoreArgClass::FloatReg { reg_idx } => CallArgClass::FloatReg { reg_idx },
         CoreArgClass::I128RegPair { base_reg_idx } => CallArgClass::I128RegPair { base_reg_idx },
@@ -696,6 +720,8 @@ pub fn classify_call_args_with_sret(
         CoreArgClass::StructHfaReg { first_fp_idx, count, elem_size, size } => CallArgClass::StructHfaReg { first_fp_idx, count, elem_size, size },
         CoreArgClass::StructMixedIntSseReg { int_reg_idx, fp_reg_idx, size } => CallArgClass::StructMixedIntSseReg { int_reg_idx, fp_reg_idx, size },
         CoreArgClass::StructMixedSseIntReg { fp_reg_idx, int_reg_idx, size } => CallArgClass::StructMixedSseIntReg { fp_reg_idx, int_reg_idx, size },
+        CoreArgClass::StructByValStack { size } if is_quad_hfa(arg_infos[i].riscv_float_class, config) =>
+            CallArgClass::StructStackAligned { size, align: 16 },
         CoreArgClass::StructByValStack { size } => CallArgClass::StructByValStack { size },
         CoreArgClass::StructSplitRegStack { reg_idx, size } => CallArgClass::StructSplitRegStack { reg_idx, size },
         CoreArgClass::LargeStructStack { size } => CallArgClass::LargeStructStack { size },
@@ -721,6 +747,9 @@ pub struct ParamClassification {
     /// Final GP register index after classifying all named params.
     /// Includes alignment bumps for I128/F128 pairs. Capped at max_int_regs.
     pub int_reg_idx: usize,
+    /// Final FP register index after classifying all named params: 8 once one
+    /// overflowed to the stack, though registers may remain unused.
+    pub float_reg_idx: usize,
     /// Total stack bytes consumed by all named parameters.
     /// This is the final stack_offset after classification, accounting for
     /// type-specific sizes (e.g., F64/I64 take 8 bytes on ILP32).
@@ -765,7 +794,8 @@ pub fn classify_params_full(func: &IrFunction, config: &CallAbiConfig) -> ParamC
             (true, CoreArgClass::StructByValStack { .. }, Some(crate::common::types::RiscvFloatClass::Hfa { elem_size, .. })) => Some(elem_size as i64),
             // A 16-byte aligned struct starts at a 16-byte boundary (AAPCS64 C.14).
             (_, CoreArgClass::StructByValStack { .. }, _) if config.use_hfa_classification
-                && func.params.get(i).and_then(|p| p.struct_align).is_some_and(|a| a >= 16) => Some(16),
+                && (func.params.get(i).and_then(|p| p.struct_align).is_some_and(|a| a >= 16)
+                    || is_quad_hfa(func.params.get(i).and_then(|p| p.riscv_float_class), config)) => Some(16),
             _ => None,
         };
         if let Some(align) = packed_hfa {
@@ -850,6 +880,11 @@ pub fn classify_params_full(func: &IrFunction, config: &CallAbiConfig) -> ParamC
                 stack_offset += size;
                 ParamClass::StackScalar { offset: off }
             }
+            CoreArgClass::Stack if is_packed_complex_half(&arg_infos, i, config) => {
+                let off = stack_offset;
+                stack_offset += 4;
+                ParamClass::StackScalar { offset: off }
+            }
             CoreArgClass::Stack => {
                 let off = stack_offset;
                 let is_float = param_ty.map(|t| t.is_float()).unwrap_or(false);
@@ -875,6 +910,7 @@ pub fn classify_params_full(func: &IrFunction, config: &CallAbiConfig) -> ParamC
     ParamClassification {
         classes,
         int_reg_idx: core.int_reg_idx,
+        float_reg_idx: core.float_reg_idx,
         total_stack_bytes: stack_offset as usize,
     }
 }

@@ -158,6 +158,7 @@ impl Lowerer {
         match ts {
             TypeSpecifier::Void => IrType::Void,
             TypeSpecifier::Bool => IrType::U8,
+            TypeSpecifier::Char if crate::common::types::target_char_is_unsigned() => IrType::U8,
             TypeSpecifier::Char | TypeSpecifier::SignedChar => IrType::I8,
             TypeSpecifier::UnsignedChar => IrType::U8,
             TypeSpecifier::Short => IrType::I16,

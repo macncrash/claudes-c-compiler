@@ -48,6 +48,9 @@ pub(crate) fn encode_mov(operands: &[Operand]) -> Result<EncodeResult, String> {
             Some(Operand::RegLane { reg: vn_name, elem_size, index })) =
         (operands.first(), operands.get(1))
     {
+        if is_fp_reg(rd_name) {
+            return encode_neon_dup(operands);
+        }
         let rd = parse_reg_num(rd_name).ok_or("invalid rd")?;
         let vn = parse_reg_num(vn_name).ok_or("invalid NEON vn")?;
         // UMOV Rd, Vn.Ts[index]

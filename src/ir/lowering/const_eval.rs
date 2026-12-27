@@ -415,6 +415,17 @@ impl Lowerer {
         self.eval_const_expr(expr)
     }
 
+    /// A U8 or U16 constant as cast_bits_to_ir_const makes them, zero-extended
+    /// in an I64: the I8(-56) that a float cast gives for (unsigned char)200.0
+    /// would be read back as -56.
+    fn zero_extend_narrow(c: IrConst, ty: IrType) -> IrConst {
+        match (c, ty) {
+            (IrConst::I8(v), IrType::U8) => IrConst::I64(v as u8 as i64),
+            (IrConst::I16(v), IrType::U16) => IrConst::I64(v as u16 as i64),
+            (c, _) => c,
+        }
+    }
+
     fn eval_const_cast(&self, target_type: &TypeSpecifier, inner: &Expr) -> Option<IrConst> {
         // A complex value is no one IrConst: (float _Complex)0.25f, cast as to
         // its IR type (Ptr), came out 0, and `?:`/`&&` on it took the wrong arm.
@@ -429,7 +440,7 @@ impl Lowerer {
             if matches!(self.type_spec_to_ctype(target_type), CType::Bool) {
                 return Some(IrConst::I64((re != 0.0 || im != 0.0) as i64));
             }
-            return IrConst::cast_float_to_target(re, target_ir_ty);
+            return IrConst::cast_float_to_target(re, target_ir_ty).map(|c| Self::zero_extend_narrow(c, target_ir_ty));
         }
         let src_val = self.eval_const_expr(inner)?;
         // To _Bool is a test against zero, not a truncation to a byte.
@@ -439,11 +450,11 @@ impl Lowerer {
 
         // Handle float source types: use value-based conversion, not bit manipulation
         if let IrConst::LongDouble(fv, bytes) = &src_val {
-            return IrConst::cast_long_double_to_target(*fv, bytes, target_ir_ty);
+            return IrConst::cast_long_double_to_target(*fv, bytes, target_ir_ty).map(|c| Self::zero_extend_narrow(c, target_ir_ty));
         }
         if let Some(fv) = src_val.to_f64() {
             if matches!(&src_val, IrConst::F32(_) | IrConst::F64(_)) {
-                return IrConst::cast_float_to_target(fv, target_ir_ty);
+                return IrConst::cast_float_to_target(fv, target_ir_ty).map(|c| Self::zero_extend_narrow(c, target_ir_ty));
             }
         }
 

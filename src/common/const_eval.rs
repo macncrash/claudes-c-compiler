@@ -21,7 +21,7 @@
 use crate::ir::reexports::IrConst;
 use crate::frontend::parser::ast::{BinOp, Expr};
 use super::const_arith;
-use super::types::target_is_32bit;
+use super::types::{char_constant_value, target_is_32bit};
 
 /// Evaluate a literal expression to an IrConst.
 /// Returns None for non-literal expressions.
@@ -43,9 +43,7 @@ pub fn eval_literal(expr: &Expr) -> Option<IrConst> {
         Expr::ULongLiteral(val, _) => Some(IrConst::I64(*val as i64)),
         Expr::ULongLongLiteral(val, _) => Some(IrConst::I64(*val as i64)),
         Expr::CharLiteral(ch, _) => {
-            // Sign-extend from signed char to int, matching GCC behavior.
-            // '\xEF' should be -17, not 239, when char is signed.
-            Some(IrConst::I32(*ch as u8 as i8 as i32))
+            Some(IrConst::I32(char_constant_value(*ch as u8)))
         }
         Expr::FloatLiteral(val, _) => Some(IrConst::F64(*val)),
         Expr::FloatLiteralF32(val, _) => Some(IrConst::F32(*val as f32)),

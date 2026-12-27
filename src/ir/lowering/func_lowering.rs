@@ -224,7 +224,14 @@ impl Lowerer {
                         let ctx = &*self.types.borrow_struct_layouts();
                         let classes = layout.classify_sysv_eightbytes(ctx);
                         let rv_class = self.fp_struct_class(&layout, ctx);
-                        (Some(layout.align), classes, rv_class)
+                        let abi_align = if self.target == crate::backend::Target::Aarch64
+                            && !crate::common::types::target_is_darwin()
+                        {
+                            layout.natural_align
+                        } else {
+                            layout.align
+                        };
+                        (Some(abi_align), classes, rv_class)
                     } else if param_ctype.is_vector() {
                         // AArch64 short vectors arrive in one d/q register.
                         (None, Vec::new(), self.hfa_class_of(&param_ctype))
@@ -321,9 +328,10 @@ impl Lowerer {
                     // the default alignment, into a slot of its own alignment:
                     // the parameter sat misaligned in the callee.
                     let p = &info.params[*ir_idx];
-                    let slot = match (p.struct_align, p.struct_size) {
+                    let copy_align = self.alignof_type(&orig_param.type_spec);
+                    let slot = match (copy_align, p.struct_size) {
                         // (Default slots are only 8-byte aligned.)
-                        (Some(align), Some(size)) if align > 8 => {
+                        (align, Some(size)) if align > 8 => {
                             let aligned = self.emit_entry_alloca(IrType::Ptr, size, align, false);
                             self.emit(Instruction::Memcpy { dest: aligned, src: ir_allocas[*ir_idx], size });
                             aligned

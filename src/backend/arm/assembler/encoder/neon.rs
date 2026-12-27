@@ -55,107 +55,6 @@ pub(crate) fn neon_arr_to_q_size(arr: &str) -> Result<(u32, u32), String> {
     }
 }
 
-/// Encode NEON three-same-register instructions: CMEQ, UQSUB, SQSUB, CMHI, etc.
-///
-/// Layout: 0 Q U 01110 size 1 Rm opcode 1 Rn Rd
-///         31 30 29 28-24 23-22 21 20-16 15-11 10 9-5 4-0
-///
-/// `u_bit`: U field (bit 29) - 0 for signed, 1 for unsigned
-/// `opcode`: instruction opcode (bits 15-11)
-pub(crate) fn encode_neon_three_same(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("NEON three-same requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _arr_n) = get_neon_reg(operands, 1)?;
-    let (rm, _arr_m) = get_neon_reg(operands, 2)?;
-
-    let (q, size) = neon_arr_to_q_size(&arr_d)?;
-
-    // 0 Q U 01110 size 1 Rm opcode 1 Rn Rd
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
-        | (rm << 16) | (opcode << 11) | (1 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON three-different instructions: USUBL, SSUBL, UADDL, SADDL, etc.
-///
-/// These instructions have wider destination than source operands.
-/// Format: 0 Q U 01110 size 1 Rm opcode 00 Rn Rd
-///
-/// `u_bit`: 0 for signed, 1 for unsigned
-/// `opcode`: 4-bit opcode (bits 15-12)
-/// `is_high`: true for the "2" variant (upper half, Q=1)
-pub(crate) fn encode_neon_three_diff(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("NEON three-different requires 3 operands".to_string());
-    }
-    let (rd, _arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-    let (rm, _arr_m) = get_neon_reg(operands, 2)?;
-
-    // Size is determined from the source (narrow) arrangement
-    let (q, size) = match arr_n.as_str() {
-        "8b" => (0u32, 0b00u32),   // base
-        "16b" => (1, 0b00),         // "2" variant
-        "4h" => (0, 0b01),
-        "8h" => (1, 0b01),
-        "2s" => (0, 0b10),
-        "4s" => (1, 0b10),
-        _ => return Err(format!("unsupported source arrangement for three-diff: {}", arr_n)),
-    };
-
-    // For the "2" variant, override Q
-    let q = if is_high { 1 } else { q };
-
-    // 0 Q U 01110 size 1 Rm opcode 00 Rn Rd
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22)
-        | (1 << 21) | (rm << 16) | (opcode << 12) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON SQSHRUN/SQSHRUN2: Signed saturating shift right unsigned narrow
-/// Format: 0 Q 1 011110 immh immb 100011 Rn Rd
-pub(crate) fn encode_neon_sqshrun(operands: &[Operand], is_rounding: bool, is_high: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("sqshrun requires 3 operands".to_string());
-    }
-    let (rd, _arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-    let shift = match &operands[2] {
-        Operand::Imm(v) => *v as u32,
-        _ => return Err("sqshrun: expected immediate shift".to_string()),
-    };
-
-    // immh:immb encode element size and shift amount
-    // For source .4s (dest .4h or .8h): immh=001x, shift_amount = 32 - (immh:immb)
-    // For source .8h (dest .8b or .16b): immh=0001, shift_amount = 16 - (immh:immb)
-    // For source .2d (dest .2s or .4s): immh=01xx, shift_amount = 64 - (immh:immb)
-    let (element_bits, immh_base) = match arr_n.as_str() {
-        "8h" => (16u32, 0b0001u32),
-        "4s" => (32, 0b0010),
-        "2d" => (64, 0b0100),
-        _ => return Err(format!("sqshrun: unsupported source arrangement: {}", arr_n)),
-    };
-
-    if shift == 0 || shift > element_bits {
-        return Err(format!("sqshrun: shift {} out of range for {}-bit elements", shift, element_bits));
-    }
-
-    let immhb = (element_bits - shift) & 0x7F; // immh:immb combined
-    let immh = (immhb >> 3) | immh_base;
-    let immb = immhb & 0x7;
-
-    let q = if is_high { 1u32 } else { 0 };
-
-    // 0 Q 1 011110 immh immb opcode 1 Rn Rd
-    // SQSHRUN: opcode = 100001, SQRSHRUN: opcode = 100011
-    let opcode_bits: u32 = if is_rounding { 0b100011 } else { 0b100001 };
-    let word = (q << 30) | (1 << 29) | (0b011110 << 23) | (immh << 19) | (immb << 16)
-        | (opcode_bits << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
 /// Encode NEON UXTL/SXTL (unsigned/signed extend long).
 /// These are aliases for USHLL/SSHLL with shift #0.
 ///
@@ -180,116 +79,6 @@ pub(crate) fn encode_neon_xtl(operands: &[Operand], u_bit: u32, is_high: bool) -
     // 0 Q U 011110 immh immb 10100 1 Rn Rd
     let word = (q << 30) | (u_bit << 29) | (0b011110 << 23) | (immh << 19)
         | (0b101001 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON compare-to-zero: CMEQ Vd, Vn, #0, CMGE Vd, Vn, #0, etc.
-///
-/// Format: 0 Q U 01110 size 10000 opcode 10 Rn Rd
-pub(crate) fn encode_neon_cmp_zero(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 2 {
-        return Err("NEON compare-zero requires at least 2 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (q, size) = neon_arr_to_q_size(&arr_d)?;
-
-    // 0 Q U 01110 size 10000 opcode 10 Rn Rd
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22)
-        | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON two-register miscellaneous narrowing: UQXTN, SQXTN, XTN
-///
-/// Format: 0 Q U 01110 size 10000 opcode 10 Rn Rd
-pub(crate) fn encode_neon_two_misc_narrow(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 2 {
-        return Err("NEON two-reg narrow requires 2 operands".to_string());
-    }
-    let (rd, _arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-
-    // Size from source (wider) arrangement
-    let size = match arr_n.as_str() {
-        "8h" => 0b00u32,
-        "4s" => 0b01,
-        "2d" => 0b10,
-        _ => return Err(format!("unsupported source arrangement for narrow: {}", arr_n)),
-    };
-
-    let q = if is_high { 1u32 } else { 0 };
-
-    // 0 Q U 01110 size 10000 opcode 10 Rn Rd
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22)
-        | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON vector-by-element long instructions: SMULL/UMULL/SMLAL/UMLAL/SMLSL/UMLSL (elem)
-///
-/// Format: 0 Q U 01111 size L M Rm opcode H 0 Rn Rd
-///
-/// These are the widening multiply-by-element forms where the third operand
-/// is a register lane (e.g., v0.h[2]).
-pub(crate) fn encode_neon_elem_long(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("NEON elem-long requires 3 operands".to_string());
-    }
-    let (rd, _arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-
-    // Third operand is RegLane: v0.h[2]
-    let (rm, index) = match &operands[2] {
-        Operand::RegLane { reg, elem_size: _, index } => {
-            let rm = parse_reg_num(reg).ok_or("invalid NEON register")?;
-            (rm, *index)
-        }
-        _ => return Err(format!("expected register lane operand, got {:?}", operands[2])),
-    };
-
-    // Determine size and Q from source arrangement
-    let (q, size) = match arr_n.as_str() {
-        "4h" => (0u32, 0b01u32),
-        "8h" => (1, 0b01),
-        "2s" => (0, 0b10),
-        "4s" => (1, 0b10),
-        _ => return Err(format!("unsupported source arrangement for elem-long: {}", arr_n)),
-    };
-    let q = if is_high { 1 } else { q };
-
-    // Encode index into H:L:M bits depending on element size
-    let (h, l, m) = match size {
-        0b01 => {
-            // Half-word: index = H:L:M (3 bits), Rm limited to v0-v15
-            if index > 7 {
-                return Err(format!("element index {} out of range for .h", index));
-            }
-            let h = (index >> 2) & 1;
-            let l = (index >> 1) & 1;
-            let m = index & 1;
-            (h, l, m)
-        }
-        0b10 => {
-            // Word: index = H:L (2 bits), M=Rm[4]
-            if index > 3 {
-                return Err(format!("element index {} out of range for .s", index));
-            }
-            let h = (index >> 1) & 1;
-            let l = index & 1;
-            let m = (rm >> 4) & 1; // M bit from Rm[4]
-            (h, l, m)
-        }
-        _ => return Err("unsupported element size for by-element".to_string()),
-    };
-
-    // Limit Rm for half-word indexing (only v0-v15)
-    let rm_enc = if size == 0b01 { rm & 0xF } else { rm & 0x1F };
-
-    // 0 Q U 01111 size L M Rm opcode H 0 Rn Rd
-    let word = (q << 30) | (u_bit << 29) | (0b01111 << 24) | (size << 22)
-        | (l << 21) | (m << 20) | (rm_enc << 16) | (opcode << 12)
-        | (h << 11) | (rn << 5) | rd;
     Ok(EncodeResult::Word(word))
 }
 
@@ -345,62 +134,6 @@ pub(crate) fn encode_neon_pmul(operands: &[Operand]) -> Result<EncodeResult, Str
     Ok(EncodeResult::Word(word))
 }
 
-/// Encode NEON MLA Vd.T, Vn.T, Vm.T (multiply-accumulate)
-pub(crate) fn encode_neon_mla(operands: &[Operand]) -> Result<EncodeResult, String> {
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (rm, _) = get_neon_reg(operands, 2)?;
-    let (q, size) = neon_arr_to_q_size(&arr_d)?;
-    // MLA: 0 Q 0 01110 size 1 Rm 10010 1 Rn Rd
-    let word = (q << 30) | (0b001110 << 24) | (size << 22) | (1 << 21)
-        | (rm << 16) | (0b100101 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON MLS Vd.T, Vn.T, Vm.T (multiply-subtract)
-pub(crate) fn encode_neon_mls(operands: &[Operand]) -> Result<EncodeResult, String> {
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (rm, _) = get_neon_reg(operands, 2)?;
-    let (q, size) = neon_arr_to_q_size(&arr_d)?;
-    // MLS: 0 Q 1 01110 size 1 Rm 10010 1 Rn Rd (U=1)
-    let word = (q << 30) | (1 << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
-        | (rm << 16) | (0b100101 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON USHR Vd.T, Vn.T, #shift (unsigned shift right immediate)
-pub(crate) fn encode_neon_shift_imm(operands: &[Operand], _is_unsigned: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("ushr requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)?;
-
-    let (q, _size) = neon_arr_to_q_size(&arr_d)?;
-
-    // USHR: 0 Q 1 011110 immh:immb 00000 1 Rn Rd
-    // For .16b (bytes, size=8): immh = 0001, immb = 8-shift (3 bits)
-    // For .8h (halfwords, size=16): immh = 001x
-    // For .4s (words, size=32): immh = 01xx
-    // For .2d (doublewords, size=64): immh = 1xxx
-    // immh:immb = (element_size * 2 - shift)
-    let (elem_bits, immh_immb) = match arr_d.as_str() {
-        "8b" | "16b" => (8u32, (16 - shift as u32) & 0xF),   // immh:immb is 4 bits for 8-bit elems
-        "4h" | "8h" => (16, (32 - shift as u32) & 0x1F),
-        "2s" | "4s" => (32, (64 - shift as u32) & 0x3F),
-        "2d" => (64, (128 - shift as u32) & 0x7F),
-        _ => return Err(format!("unsupported USHR arrangement: {}", arr_d)),
-    };
-    let _ = elem_bits;
-
-    // Full encoding: 0 Q 1 011110 immh:immb 000001 Rn Rd
-    let word = (q << 30) | (1 << 29) | (0b011110 << 23) | (immh_immb << 16)
-        | (0b000001 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
 /// Encode NEON EXT Vd.T, Vn.T, Vm.T, #index
 pub(crate) fn encode_neon_ext(operands: &[Operand]) -> Result<EncodeResult, String> {
     if operands.len() < 4 {
@@ -412,48 +145,14 @@ pub(crate) fn encode_neon_ext(operands: &[Operand]) -> Result<EncodeResult, Stri
     let index = get_imm(operands, 3)? as u32;
 
     let q: u32 = if arr_d == "16b" { 1 } else { 0 };
+    if index >= 8 << q {
+        return Err(format!("ext: index {index} out of range for .{arr_d}"));
+    }
 
     // EXT Vd.T, Vn.T, Vm.T, #index
     // Encoding: 0 Q 10 1110 00 0 Rm 0 imm4 0 Rn Rd
     let word = ((((q << 30) | (0b101110 << 24))
         | (rm << 16)) | ((index & 0xF) << 11)) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON ADDV: add across vector lanes
-pub(crate) fn encode_neon_addv(operands: &[Operand]) -> Result<EncodeResult, String> {
-    if operands.len() < 2 {
-        return Err("addv requires 2 operands".to_string());
-    }
-    let (rd, _) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-
-    let (q, size) = neon_arr_to_q_size(&arr_n)?;
-
-    // ADDV: 0 Q 0 01110 size 11000 11011 10 Rn Rd
-    let word = (q << 30) | (0b001110 << 24) | (size << 22) | (0b11000 << 17)
-        | (0b110111 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON across-vector instructions: UMAXV, UMINV, SMAXV, SMINV
-///
-/// Format: 0 Q U 01110 size 11000 opcode 10 Rn Rd
-///
-/// `u_bit`: 0 for signed, 1 for unsigned
-/// `opcode`: 5-bit opcode (bits 16-12)
-pub(crate) fn encode_neon_across(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 2 {
-        return Err("NEON across-vector requires 2 operands".to_string());
-    }
-    let (rd, _) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-
-    let (q, size) = neon_arr_to_q_size(&arr_n)?;
-
-    // 0 Q U 01110 size 11000 opcode 10 Rn Rd
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (0b11000 << 17)
-        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
     Ok(EncodeResult::Word(word))
 }
 
@@ -1140,24 +839,6 @@ pub(crate) fn encode_neon_eor3(operands: &[Operand]) -> Result<EncodeResult, Str
     Ok(EncodeResult::Word(word))
 }
 
-/// Encode NEON PMULL/PMULL2 (polynomial multiply long)
-pub(crate) fn encode_neon_pmull(operands: &[Operand], is_pmull2: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("pmull requires 3 operands".to_string());
-    }
-    let (rd, _) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (rm, _) = get_neon_reg(operands, 2)?;
-
-    let q = if is_pmull2 { 1u32 } else { 0 };
-
-    // PMULL  Vd.1q, Vn.1d, Vm.1d: 0 0 00 1110 11 1 Rm 11100 0 Rn Rd  (size=11)
-    // PMULL2 Vd.1q, Vn.2d, Vm.2d: 0 1 00 1110 11 1 Rm 11100 0 Rn Rd
-    let word = ((q << 30) | (0b001110 << 24) | (0b11 << 22) | (1 << 21)
-        | (rm << 16) | (0b11100 << 11)) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
 /// Encode NEON AES instructions (AESE, AESD, AESMC, AESIMC)
 pub(crate) fn encode_neon_aes(operands: &[Operand], opcode: u32) -> Result<EncodeResult, String> {
     if operands.len() < 2 {
@@ -1188,137 +869,6 @@ pub(crate) fn encode_neon_add_sub(operands: &[Operand], is_sub: bool) -> Result<
     // SUB: 0 Q 1 01110 size 1 Rm 10000 1 Rn Rd
     let word = (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
         | (rm << 16) | (0b10000 << 11) | (1 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON USHR (unsigned shift right immediate)
-pub(crate) fn encode_neon_ushr(operands: &[Operand]) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("ushr requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-
-    let (q, _) = neon_arr_to_q_size(&arr_d)?;
-
-    // USHR Vd.T, Vn.T, #shift
-    // 0 Q 1 0 11110 immh:immb 000001 Rn Rd
-    let immh_immb = match arr_d.as_str() {
-        "8b" | "16b" => (16 - shift) & 0xF,
-        "4h" | "8h" => (32 - shift) & 0x1F,
-        "2s" | "4s" => (64 - shift) & 0x3F,
-        "2d" => (128 - shift) & 0x7F,
-        _ => return Err(format!("unsupported ushr arrangement: {}", arr_d)),
-    };
-
-    let word = (q << 30) | (1 << 29) | (0b011110 << 23) | (immh_immb << 16)
-        | (0b000001 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON SSHR (signed shift right immediate)
-pub(crate) fn encode_neon_sshr(operands: &[Operand]) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("sshr requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-
-    let (q, _) = neon_arr_to_q_size(&arr_d)?;
-
-    // SSHR Vd.T, Vn.T, #shift
-    // 0 Q 0 0 11110 immh:immb 000001 Rn Rd  (U=0)
-    let immh_immb = match arr_d.as_str() {
-        "8b" | "16b" => (16 - shift) & 0xF,
-        "4h" | "8h" => (32 - shift) & 0x1F,
-        "2s" | "4s" => (64 - shift) & 0x3F,
-        "2d" => (128 - shift) & 0x7F,
-        _ => return Err(format!("unsupported sshr arrangement: {}", arr_d)),
-    };
-
-    let word = (q << 30) | (0b011110 << 23) | (immh_immb << 16)
-        | (0b000001 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON SHL (shift left immediate)
-pub(crate) fn encode_neon_shl(operands: &[Operand]) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("shl requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-
-    let (q, _) = neon_arr_to_q_size(&arr_d)?;
-
-    // SHL Vd.T, Vn.T, #shift
-    // 0 Q 0 0 11110 immh:immb 010101 Rn Rd
-    // immh:immb = element_size + shift
-    let immh_immb = match arr_d.as_str() {
-        "8b" | "16b" => (8 + shift) & 0xF,
-        "4h" | "8h" => (16 + shift) & 0x1F,
-        "2s" | "4s" => (32 + shift) & 0x3F,
-        "2d" => (64 + shift) & 0x7F,
-        _ => return Err(format!("unsupported shl arrangement: {}", arr_d)),
-    };
-
-    let word = (q << 30) | (0b011110 << 23) | (immh_immb << 16)
-        | (0b010101 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode NEON SLI (shift left and insert)
-pub(crate) fn encode_neon_sli(operands: &[Operand]) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("sli requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-
-    let (q, _) = neon_arr_to_q_size(&arr_d)?;
-
-    // SLI Vd.T, Vn.T, #shift
-    // 0 Q 1 0 11110 immh:immb 010101 Rn Rd  (U=1)
-    let immh_immb = match arr_d.as_str() {
-        "8b" | "16b" => (8 + shift) & 0xF,
-        "4h" | "8h" => (16 + shift) & 0x1F,
-        "2s" | "4s" => (32 + shift) & 0x3F,
-        "2d" => (64 + shift) & 0x7F,
-        _ => return Err(format!("unsupported sli arrangement: {}", arr_d)),
-    };
-
-    let word = (q << 30) | (1 << 29) | (0b011110 << 23) | (immh_immb << 16)
-        | (0b010101 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-/// Encode SRI (Shift Right and Insert) immediate.
-/// SRI Vd.T, Vn.T, #shift: 0 Q 1 0 11110 immh:immb 010001 Rn Rd  (U=1)
-pub(crate) fn encode_neon_sri(operands: &[Operand]) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("sri requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-
-    let (q, _) = neon_arr_to_q_size(&arr_d)?;
-
-    // immh:immb = (2*esize - shift) for right shift
-    let immh_immb = match arr_d.as_str() {
-        "8b" | "16b" => (16 - shift) & 0xF,
-        "4h" | "8h" => (32 - shift) & 0x1F,
-        "2s" | "4s" => (64 - shift) & 0x3F,
-        "2d" => (128 - shift) & 0x7F,
-        _ => return Err(format!("unsupported sri arrangement: {}", arr_d)),
-    };
-
-    let word = (q << 30) | (1 << 29) | (0b011110 << 23) | (immh_immb << 16)
-        | (0b010001 << 10) | (rn << 5) | rd;
     Ok(EncodeResult::Word(word))
 }
 
@@ -1399,90 +949,6 @@ pub(crate) fn encode_neon_mvni(operands: &[Operand]) -> Result<EncodeResult, Str
     }
 }
 
-// ── NEON float three-same ────────────────────────────────────────────────
-/// Encode NEON float three-same: FADD, FSUB, FMUL, FDIV, FMLA, FMLS, etc.
-/// Format: 0 Q U 01110 size 1 Rm opcode 1 Rn Rd
-/// size[1]=size_hi (0 or 1), size[0]=sz (0=single, 1=double)
-pub(crate) fn encode_neon_float_three_same(operands: &[Operand], u_bit: u32, size_hi: u32, opcode: u32) -> Result<EncodeResult, String> {
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (rm, _) = get_neon_reg(operands, 2)?;
-    let (q, sz) = match arr_d.as_str() {
-        "2s" => (0u32, 0u32), "4s" => (1, 0), "2d" => (1, 1),
-        _ => return Err(format!("float three-same: unsupported arrangement: {}", arr_d)),
-    };
-    let size = (size_hi << 1) | sz;
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
-        | (rm << 16) | (opcode << 11) | (1 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON two-register misc (integer) ─────────────────────────────────────
-/// Encode NEON two-reg misc: ABS, NEG, CLS, CLZ, etc.
-/// Format: 0 Q U 01110 size 10000 opcode 10 Rn Rd
-pub(crate) fn encode_neon_two_misc(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (q, size) = neon_arr_to_q_size(&arr_d)?;
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22)
-        | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON float two-register misc ─────────────────────────────────────────
-/// Encode NEON float two-reg misc: UCVTF, SCVTF, FCVTZS, FCVTZU, FNEG, FABS, etc. (vector)
-/// Format: 0 Q U 01110 size 10000 opcode 10 Rn Rd
-/// size[1]=size_hi, size[0]=sz (0=single, 1=double)
-pub(crate) fn encode_neon_float_two_misc(operands: &[Operand], u_bit: u32, size_hi: u32, opcode: u32) -> Result<EncodeResult, String> {
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (q, sz) = match arr_d.as_str() {
-        "2s" => (0u32, 0u32), "4s" => (1, 0), "2d" => (1, 1),
-        _ => return Err(format!("float two-misc: unsupported arrangement: {}", arr_d)),
-    };
-    let size = (size_hi << 1) | sz;
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22)
-        | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON shift right narrow (SHRN/RSHRN) ─────────────────────────────────
-/// Format: 0 Q 0 01111 0 immh immb opcode 1 Rn Rd
-/// SHRN opcode=10000, RSHRN opcode=10001
-pub(crate) fn encode_neon_shrn(operands: &[Operand], opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 { return Err("shrn/rshrn requires 3 operands".to_string()); }
-    let (rd, _) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-    let element_bits = match arr_n.as_str() { "8h" => 16u32, "4s" => 32, "2d" => 64,
-        _ => return Err(format!("shrn: unsupported source: {}", arr_n)), };
-    let half_bits = element_bits / 2;
-    if shift == 0 || shift > half_bits { return Err(format!("shrn: shift {} out of range", shift)); }
-    let immhb = element_bits - shift;
-    let q = if is_high { 1u32 } else { 0 };
-    let word = (q << 30) | (0b011110 << 23) | ((immhb >> 3) << 19) | ((immhb & 7) << 16)
-        | (opcode << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON shift right accumulate (SSRA/USRA/SRSHR/URSHR) ─────────────────
-/// Format: 0 Q U 01111 0 immh immb opcode 1 Rn Rd
-pub(crate) fn encode_neon_shift_right(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 3 { return Err("shift-right requires 3 operands".to_string()); }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-    let (q, _) = neon_arr_to_q_size(&arr_d)?;
-    let element_bits: u32 = match arr_d.as_str() {
-        "8b" | "16b" => 8, "4h" | "8h" => 16, "2s" | "4s" => 32, "2d" => 64,
-        _ => return Err(format!("shift-right: unsupported: {}", arr_d)), };
-    if shift == 0 || shift > element_bits { return Err(format!("shift {} out of range", shift)); }
-    let immhb = (element_bits * 2) - shift;
-    let word = (q << 30) | (u_bit << 29) | (0b011110 << 23) | ((immhb >> 3) << 19) | ((immhb & 7) << 16)
-        | (opcode << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
 // ── NEON SSHLL/USHLL (shift left long) ───────────────────────────────────
 /// Format: 0 Q U 011110 immh immb 10100 1 Rn Rd
 pub(crate) fn encode_neon_shll(operands: &[Operand], u_bit: u32, is_high: bool) -> Result<EncodeResult, String> {
@@ -1493,6 +959,7 @@ pub(crate) fn encode_neon_shll(operands: &[Operand], u_bit: u32, is_high: bool) 
     let base_val = match arr_n.as_str() {
         "8b" | "16b" => 8u32, "4h" | "8h" => 16, "2s" | "4s" => 32,
         _ => return Err(format!("sshll/ushll: unsupported source: {}", arr_n)), };
+    if shift >= base_val { return Err(format!("sshll/ushll: shift {shift} out of range")); }
     let immhb = base_val + shift;
     let q = if is_high { 1u32 } else { 0 };
     let word = (q << 30) | (u_bit << 29) | (0b011110 << 23) | ((immhb >> 3) << 19) | ((immhb & 7) << 16)
@@ -1507,23 +974,6 @@ pub(crate) fn encode_neon_shll(operands: &[Operand], u_bit: u32, is_high: bool) 
 
 // ── NEON SQXTUN ──────────────────────────────────────────────────────────
 // Two-reg misc with U=1, opcode=10010. Reuse encode_neon_two_misc_narrow.
-
-// ── NEON shift right narrow saturating (SQSHRN/UQSHRN/SQRSHRN/UQRSHRN) ─
-pub(crate) fn encode_neon_qshrn(operands: &[Operand], u_bit: u32, is_rounding: bool, is_high: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 { return Err("qshrn requires 3 operands".to_string()); }
-    let (rd, _) = get_neon_reg(operands, 0)?;
-    let (rn, arr_n) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-    let element_bits = match arr_n.as_str() { "8h" => 16u32, "4s" => 32, "2d" => 64,
-        _ => return Err(format!("qshrn: unsupported source: {}", arr_n)), };
-    if shift == 0 || shift > element_bits { return Err(format!("qshrn: shift {} out of range for {}-bit elements", shift, element_bits)); }
-    let immhb = element_bits - shift;
-    let q = if is_high { 1u32 } else { 0 };
-    let opcode_bits: u32 = if is_rounding { 0b100111 } else { 0b100101 };
-    let word = (q << 30) | (u_bit << 29) | (0b011110 << 23) | ((immhb >> 3) << 19) | ((immhb & 7) << 16)
-        | (opcode_bits << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
 
 // ── NEON ADDHN/RADDHN/SUBHN/RSUBHN ──────────────────────────────────────
 /// Three-different narrowing high: Format: 0 Q U 01110 size 1 Rm opcode 00 Rn Rd
@@ -1562,8 +1012,8 @@ pub(crate) fn encode_neon_ldnr(operands: &[Operand], num_structs: u32) -> Result
         "1d" => (0, 0b11), "2d" => (1, 0b11),
         _ => return Err(format!("ld{}r: unsupported arrangement: {}", num_structs, arr)),
     };
-    // opcode: ld1r=110, ld2r=110(S=1), ld3r=111, ld4r=111(S=1)
-    let (opcode, s_bit) = match num_structs {
+    // R:opcode: ld1r=0:110, ld2r=1:110, ld3r=0:111, ld4r=1:111
+    let (opcode, r_bit) = match num_structs {
         1 => (0b110u32, 0u32),
         2 => (0b110, 1),
         3 => (0b111, 0),
@@ -1582,71 +1032,7 @@ pub(crate) fn encode_neon_ldnr(operands: &[Operand], num_structs: u32) -> Result
     };
     let has_post = rm != 0;
     let word = (q << 30) | (0b001101 << 24) | (if has_post { 1u32 } else { 0 } << 23)
-        | (1 << 22) | (if has_post { rm } else { 0 } << 16) | (opcode << 13) | (s_bit << 12) | (size << 10) | (base << 5) | rt;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON float compare-to-zero ───────────────────────────────────────────
-/// FCMEQ/FCMLE/FCMLT/FCMGE/FCMGT to zero
-/// Format: 0 Q U 01110 size 10000 opcode 10 Rn Rd (float, size = 0sz)
-pub(crate) fn encode_neon_float_cmp_zero(operands: &[Operand], u_bit: u32, size_hi: u32, opcode: u32) -> Result<EncodeResult, String> {
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (q, sz) = match arr_d.as_str() {
-        "2s" => (0u32, 0u32), "4s" => (1, 0), "2d" => (1, 1),
-        _ => return Err(format!("float cmp zero: unsupported: {}", arr_d)),
-    };
-    let size = (size_hi << 1) | sz;
-    let word = (q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22)
-        | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON by-element (non-long) ───────────────────────────────────────────
-/// MUL/MLA/MLS by element: 0 Q U 01111 size L M Rm opcode H 0 Rn Rd
-pub(crate) fn encode_neon_elem(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 3 { return Err("NEON by-element requires 3 operands".to_string()); }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (rm, index) = match &operands[2] {
-        Operand::RegLane { reg, index, .. } => (parse_reg_num(reg).ok_or("invalid reg")?, *index),
-        _ => return Err(format!("expected register lane, got {:?}", operands[2])),
-    };
-    let (q, size) = neon_arr_to_q_size(&arr_d)?;
-    let (h, l, m_bit) = match size {
-        0b01 => ((index >> 2) & 1, (index >> 1) & 1, index & 1),
-        0b10 => ((index >> 1) & 1, index & 1, (rm >> 4) & 1),
-        _ => return Err("unsupported element size for by-element".to_string()),
-    };
-    let rm_enc = if size == 0b01 { rm & 0xF } else { rm & 0x1F };
-    let word = (q << 30) | (u_bit << 29) | (0b01111 << 24) | (size << 22)
-        | (l << 21) | (m_bit << 20) | (rm_enc << 16) | (opcode << 12)
-        | (h << 11) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON float by-element ────────────────────────────────────────────────
-pub(crate) fn encode_neon_float_elem(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 3 { return Err("NEON float by-element requires 3 operands".to_string()); }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let (rm, index) = match &operands[2] {
-        Operand::RegLane { reg, index, .. } => (parse_reg_num(reg).ok_or("invalid reg")?, *index),
-        _ => return Err(format!("expected register lane, got {:?}", operands[2])),
-    };
-    let (q, sz) = match arr_d.as_str() {
-        "2s" => (0u32, 0u32), "4s" => (1, 0), "2d" => (1, 1),
-        _ => return Err(format!("float by-element: unsupported: {}", arr_d)),
-    };
-    let (h, l, m_bit) = if sz == 0 {
-        ((index >> 1) & 1, index & 1, (rm >> 4) & 1)
-    } else {
-        (index & 1, 0u32, (rm >> 4) & 1)
-    };
-    let rm_enc = rm & 0x1F;
-    let word = (q << 30) | (u_bit << 29) | (0b01111 << 24) | ((0b10 | sz) << 22)
-        | (l << 21) | (m_bit << 20) | (rm_enc << 16) | (opcode << 12)
-        | (h << 11) | (rn << 5) | rd;
+        | (1 << 22) | (if has_post { rm } else { 0 } << 16) | (r_bit << 21) | (opcode << 13) | (size << 10) | (base << 5) | rt;
     Ok(EncodeResult::Word(word))
 }
 
@@ -1754,42 +1140,6 @@ pub(crate) fn encode_neon_across_long(operands: &[Operand], u: u32, opcode: u32)
     Ok(EncodeResult::Word(word))
 }
 
-// ── NEON shift left by immediate (SQSHL, UQSHL, SHL, etc.) ─────────────
-/// Format: 0 Q U 011110 immh:immb opcode 1 Rn Rd
-/// immh:immb encodes both the element size and the shift amount.
-pub(crate) fn encode_neon_shift_left_imm(operands: &[Operand], u: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 3 {
-        return Err("shift left immediate requires 3 operands".to_string());
-    }
-    let (rd, arr_d) = get_neon_reg(operands, 0)?;
-    let (rn, _) = get_neon_reg(operands, 1)?;
-    let shift = get_imm(operands, 2)? as u32;
-
-    let (q, _immh_base, esize) = match arr_d.as_str() {
-        "8b" => (0u32, 0b0001u32, 8u32),
-        "16b" => (1, 0b0001, 8),
-        "4h" => (0, 0b0010, 16),
-        "8h" => (1, 0b0010, 16),
-        "2s" => (0, 0b0100, 32),
-        "4s" => (1, 0b0100, 32),
-        "2d" => (1, 0b1000, 64),
-        _ => return Err(format!("shift left imm: unsupported arrangement: {}", arr_d)),
-    };
-
-    // immh:immb = esize + shift_amount
-    // For 8-bit: immh=0001, shift in 0..7 => immh:immb = 8 + shift
-    // For 16-bit: immh=001x, shift in 0..15 => immh:immb = 16 + shift
-    // For 32-bit: immh=01xx, shift in 0..31 => immh:immb = 32 + shift
-    // For 64-bit: immh=1xxx, shift in 0..63 => immh:immb = 64 + shift
-    let immhb = esize + shift;
-    let immh = (immhb >> 3) & 0xF;
-    let immb = immhb & 0x7;
-
-    let word = (q << 30) | (u << 29) | (0b011110 << 23) | (immh << 19) | (immb << 16)
-        | (opcode << 11) | (1 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
 // ── Helper: detect scalar d-register 3-operand NEON operations ──────────────
 pub(crate) fn is_neon_scalar_d_reg_op(operands: &[Operand]) -> bool {
     if operands.len() < 3 { return false; }
@@ -1831,40 +1181,531 @@ pub(crate) fn encode_neon_scalar_addp(operands: &[Operand]) -> Result<EncodeResu
     Ok(EncodeResult::Word(word))
 }
 
-// ── NEON scalar two-reg misc: SQABS/SQNEG Hd,Hn / Sd,Sn / Dd,Dn ──────────
-pub(crate) fn encode_neon_scalar_two_misc(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
-    if operands.len() < 2 { return Err("scalar two-misc requires 2 operands".to_string()); }
-    let (rd, rd_name) = match &operands[0] { Operand::Reg(r) => (parse_reg_num(r).ok_or("invalid reg")?, r.to_lowercase()), _ => return Err("expected register".to_string()) };
-    let rn = match &operands[1] { Operand::Reg(r) => parse_reg_num(r).ok_or("invalid reg")?, _ => return Err("expected register".to_string()) };
-    let size = if rd_name.starts_with('b') { 0b00u32 }
-        else if rd_name.starts_with('h') { 0b01 }
-        else if rd_name.starts_with('s') { 0b10 }
-        else if rd_name.starts_with('d') { 0b11 }
-        else { return Err(format!("scalar two-misc: unsupported register type: {}", rd_name)); };
-    // 01 U 11110 size 10000 opcode 10 Rn Rd
-    let word = (0b01 << 30) | (u_bit << 29) | (0b11110 << 24) | (size << 22)
-        | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
-// ── NEON scalar SQSHRN: sqshrn Hd,Sn,#shift / sqshrn Sd,Dn,#shift ────────
-pub(crate) fn encode_neon_scalar_qshrn(operands: &[Operand], u_bit: u32, is_rounding: bool) -> Result<EncodeResult, String> {
-    if operands.len() < 3 { return Err("scalar qshrn requires 3 operands".to_string()); }
-    let (rd, rd_name) = match &operands[0] { Operand::Reg(r) => (parse_reg_num(r).ok_or("invalid reg")?, r.to_lowercase()), _ => return Err("expected register".to_string()) };
-    let rn = match &operands[1] { Operand::Reg(r) => parse_reg_num(r).ok_or("invalid reg")?, _ => return Err("expected register".to_string()) };
-    let shift = get_imm(operands, 2)? as u32;
-    // Determine element bits from destination register type
-    let element_bits = if rd_name.starts_with('b') { 8u32 }  // b <- h (narrow from 16-bit)
-        else if rd_name.starts_with('h') { 16 }  // h <- s (narrow from 32-bit), immh base = 16
-        else if rd_name.starts_with('s') { 32 }  // s <- d (narrow from 64-bit), immh base = 32
-        else { return Err(format!("scalar qshrn: unsupported dest: {}", rd_name)); };
-    if shift == 0 || shift > element_bits { return Err(format!("scalar qshrn: shift {} out of range", shift)); }
-    let immhb = (element_bits * 2) - shift;  // source element bits - shift
-    let opcode_bits: u32 = if is_rounding { 0b100111 } else { 0b100101 };
-    // 01 U 11110 immh:immb opcode 1 Rn Rd
-    let word = (0b01 << 30) | (u_bit << 29) | (0b011110 << 23) | ((immhb >> 3) << 19) | ((immhb & 7) << 16)
-        | (opcode_bits << 10) | (rn << 5) | rd;
-    Ok(EncodeResult::Word(word))
-}
-
 // ── NEON addp (integer pairwise add) — already handled in three-same as addp ──
+
+// ── Forms shared by vector and scalar AdvSIMD encodings ──────────────────
+//
+// The scalar encoding of an AdvSIMD instruction is its vector encoding with
+// bits 30 and 28 set, so one encoder covers both. These encoders reject
+// operand shapes the architecture has no encoding for.
+
+/// Bits that turn a vector encoding into the scalar one.
+const SIMD_SCALAR: u32 = (1 << 30) | (1 << 28);
+
+/// Register number, form bits (Q for a vector, `SIMD_SCALAR` for a scalar)
+/// and element size (0=b, 1=h, 2=s, 3=d) of a `Vn.<T>` or b/h/s/d operand.
+fn simd_shape(operands: &[Operand], idx: usize) -> Result<(u32, u32, u32), String> {
+    match operands.get(idx) {
+        Some(Operand::RegArrangement { reg, arrangement }) if arrangement != "1d" => {
+            let num = parse_reg_num(reg).ok_or_else(|| format!("invalid NEON register: {reg}"))?;
+            let (q, size) = neon_arr_to_q_size(arrangement)?;
+            Ok((num, q << 30, size))
+        }
+        Some(Operand::Reg(name)) => {
+            let num = parse_reg_num(name).ok_or_else(|| format!("invalid register: {name}"))?;
+            let size = match name.as_bytes()[0].to_ascii_lowercase() {
+                b'b' => 0,
+                b'h' => 1,
+                b's' if !name.eq_ignore_ascii_case("sp") => 2,
+                b'd' => 3,
+                _ => return Err(format!("expected SIMD scalar register, got {name}")),
+            };
+            Ok((num, SIMD_SCALAR, size))
+        }
+        other => Err(format!("expected SIMD register at operand {idx}, got {other:?}")),
+    }
+}
+
+/// Like `simd_shape` for operand 0, requiring operands 1..`regs` to have the
+/// same shape and the instruction to have exactly `total` operands.
+fn simd_same_shape(operands: &[Operand], regs: usize, total: usize) -> Result<(u32, u32, u32), String> {
+    if operands.len() != total {
+        return Err(format!("expected {} operands, got {}", total, operands.len()));
+    }
+    let (rd, form, size) = simd_shape(operands, 0)?;
+    for idx in 1..regs {
+        let (_, f, s) = simd_shape(operands, idx)?;
+        if (f, s) != (form, size) {
+            return Err(format!("operand {idx} does not match the destination's shape"));
+        }
+    }
+    Ok((rd, form, size))
+}
+
+/// `sz` bit for a float element size; only s and d elements are supported.
+fn simd_float_sz(size: u32) -> Result<u32, String> {
+    if size >= 2 { Ok(size - 2) } else { Err("expected single or double precision elements".to_string()) }
+}
+
+/// FMAXP/FMINP/FMAXNMP/FMINNMP: vector `Vd.T, Vn.T, Vm.T` or scalar
+/// `Sd, Vn.2s` / `Dd, Vn.2d`.
+pub(crate) fn encode_neon_fminmax_pairwise(operands: &[Operand], is_min: bool, vec_opcode: u32, scalar_opcode: u32) -> Result<EncodeResult, String> {
+    let size_hi = is_min as u32;
+    if operands.len() != 2 {
+        if matches!(operands.first(), Some(Operand::Reg(_))) {
+            return Err("scalar pairwise requires 2 operands".to_string());
+        }
+        return encode_neon_float_three_same(operands, 1, size_hi, vec_opcode);
+    }
+    let (rd, form, size) = simd_shape(operands, 0)?;
+    let sz = simd_float_sz(size)?;
+    let (rn, arr) = get_neon_reg(operands, 1)?;
+    if form != SIMD_SCALAR || arr != ["2s", "2d"][sz as usize] {
+        return Err("pairwise: expected Sd, Vn.2s or Dd, Vn.2d".to_string());
+    }
+    Ok(EncodeResult::Word(form | (1 << 29) | (0b01110 << 24) | (size_hi << 23) | (sz << 22) | (0b11000 << 17)
+        | (scalar_opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// FMAXV/FMINV/FMAXNMV/FMINNMV `Sd, Vn.4s`.
+pub(crate) fn encode_neon_float_across(operands: &[Operand], is_min: bool, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_shape(operands, 0)?;
+    let (rn, arr) = get_neon_reg(operands, 1)?;
+    if operands.len() != 2 || form != SIMD_SCALAR || size != 2 || arr != "4s" {
+        return Err("float across-vector: expected Sd, Vn.4s".to_string());
+    }
+    Ok(EncodeResult::Word((1 << 30) | (1 << 29) | (0b01110 << 24) | ((is_min as u32) << 23) | (0b11000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// URECPE/URSQRTE, `.2s` and `.4s` only.
+pub(crate) fn encode_neon_int_estimate(operands: &[Operand], u_bit: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 2)?;
+    if form == SIMD_SCALAR || size != 2 {
+        return Err("urecpe/ursqrte: expected .2s or .4s operands".to_string());
+    }
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (1 << 23) | (0b10000 << 17)
+        | (0b11100 << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// FCVTXN `Vd.2s, Vn.2d` / `Sd, Dn` and FCVTXN2 `Vd.4s, Vn.2d`.
+pub(crate) fn encode_neon_fcvtxn(operands: &[Operand], is_high: bool) -> Result<EncodeResult, String> {
+    const Q: u32 = 1 << 30;
+    let (rd, dform, dsize) = simd_shape(operands, 0)?;
+    let (rn, nform, nsize) = simd_shape(operands, 1)?;
+    let ok = match (dform, nform) {
+        (0, Q) => !is_high,
+        (Q, Q) => is_high,
+        (SIMD_SCALAR, SIMD_SCALAR) => !is_high,
+        _ => false,
+    };
+    if operands.len() != 2 || !ok || (dsize, nsize) != (2, 3) {
+        return Err("fcvtxn: invalid operand combination".to_string());
+    }
+    Ok(EncodeResult::Word(dform | (1 << 29) | (0b01110 << 24) | (1 << 22) | (0b10000 << 17)
+        | (0b10110 << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// SHLL/SHLL2 `Vd.Ta, Vn.Tb, #shift`, where shift is the source element width.
+pub(crate) fn encode_neon_shll_full(operands: &[Operand], is_high: bool) -> Result<EncodeResult, String> {
+    let (rd, arr_d) = get_neon_reg(operands, 0)?;
+    let (rn, arr_n) = get_neon_reg(operands, 1)?;
+    let shift = get_imm(operands, 2)?;
+    let (q, size) = match (arr_d.as_str(), arr_n.as_str()) {
+        ("8h", "8b") => (0, 0),
+        ("8h", "16b") => (1, 0),
+        ("4s", "4h") => (0, 1),
+        ("4s", "8h") => (1, 1),
+        ("2d", "2s") => (0, 2),
+        ("2d", "4s") => (1, 2),
+        _ => return Err(format!("shll: unsupported arrangements: {arr_d}, {arr_n}")),
+    };
+    if operands.len() != 3 || q != is_high as u32 {
+        return Err("shll/shll2: invalid operand combination".to_string());
+    }
+    if shift != 8i64 << size {
+        return Err(format!("shll: shift must be {}, got {}", 8 << size, shift));
+    }
+    Ok(EncodeResult::Word((q << 30) | (1 << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17)
+        | (0b10011 << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// SMOV `Wd, Vn.{b,h}[i]` / `Xd, Vn.{b,h,s}[i]`.
+pub(crate) fn encode_neon_smov(operands: &[Operand]) -> Result<EncodeResult, String> {
+    let (rd, is_64) = get_reg(operands, 0)?;
+    let gpr = matches!(operands.first(), Some(Operand::Reg(r))
+        if (is_64bit_reg(r) || is_32bit_reg(r)) && !r.to_lowercase().ends_with("sp"));
+    let Some(Operand::RegLane { reg, elem_size, index }) = operands.get(1) else {
+        return Err("smov: expected register lane operand".to_string());
+    };
+    if !gpr || operands.len() != 2 {
+        return Err("smov: expected Wd or Xd and one vector lane".to_string());
+    }
+    let rn = parse_reg_num(reg).ok_or_else(|| format!("invalid NEON register: {reg}"))?;
+    let imm5 = match (elem_size.as_str(), *index) {
+        ("b", i @ 0..=15) => (i << 1) | 1,
+        ("h", i @ 0..=7) => (i << 2) | 2,
+        ("s", i @ 0..=3) if is_64 => (i << 3) | 4,
+        _ => return Err(format!("smov: invalid lane {reg}.{elem_size}[{index}]")),
+    };
+    Ok(EncodeResult::Word(((is_64 as u32) << 30) | (0b01110 << 24) | (imm5 << 16)
+        | (0b001011 << 10) | (rn << 5) | rd))
+}
+
+/// True if operand `idx` is a `Vn.<T>` or b/h/s/d register, as opposed to a
+/// general-purpose register.
+pub(crate) fn is_simd_operand(operands: &[Operand], idx: usize) -> bool {
+    simd_shape(operands, idx).is_ok()
+}
+
+/// True for the zero operand of a float compare: `#0.0` or `#0`.
+pub(crate) fn is_float_zero(operand: Option<&Operand>) -> bool {
+    match operand {
+        Some(Operand::Imm(0)) => true,
+        Some(Operand::Expr(s) | Operand::Symbol(s)) => s.parse::<f64>().is_ok_and(|v| v == 0.0 && v.is_sign_positive()),
+        _ => false,
+    }
+}
+
+/// Require that a scalar operand has one of the element sizes in `sizes`.
+fn simd_check_scalar(form: u32, size: u32, sizes: &[u32]) -> Result<(), String> {
+    if form == SIMD_SCALAR && !sizes.contains(&size) {
+        return Err("no scalar form with this register size".to_string());
+    }
+    Ok(())
+}
+
+/// Shapes of a long, wide or narrow operation: the vector or scalar operand
+/// `wide` must have elements twice the size of those of `narrow`, whose Q bit
+/// is `is_high`. Returns the form bits and the narrow element size.
+fn simd_widening(operands: &[Operand], wide: usize, narrow: usize, is_high: bool) -> Result<(u32, u32), String> {
+    const Q: u32 = 1 << 30;
+    let (_, wform, wsize) = simd_shape(operands, wide)?;
+    let (_, nform, nsize) = simd_shape(operands, narrow)?;
+    let ok = match (wform, nform) {
+        (SIMD_SCALAR, SIMD_SCALAR) => !is_high,
+        (Q, 0) => !is_high,
+        (Q, Q) => is_high,
+        _ => false,
+    };
+    if !ok || wsize != nsize + 1 {
+        return Err("operand arrangements do not match a long/narrow form".to_string());
+    }
+    Ok((nform, nsize))
+}
+
+/// Integer three-same, vector or scalar.
+/// Format: 0 Q U 01110 size 1 Rm opcode 1 Rn Rd
+///
+/// `u_bit`: U field (bit 29), `opcode`: bits 15-11
+pub(crate) fn encode_neon_three_same(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 3, 3)?;
+    let (scalar_sizes, vector_sizes): (&[u32], &[u32]) = match opcode {
+        0b00001 | 0b00101 | 0b01001 | 0b01011 => (&[0, 1, 2, 3], &[0, 1, 2, 3]), // saturating add/sub/shift
+        0b00110 | 0b00111 | 0b01000 | 0b01010 | 0b10001 => (&[3], &[0, 1, 2, 3]), // compares, shifts
+        0b10110 => (&[1, 2], &[1, 2]),            // sqdmulh, sqrdmulh
+        0b10000 | 0b10111 => (&[], &[0, 1, 2, 3]), // add/sub, addp
+        _ => (&[], &[0, 1, 2]),
+    };
+    simd_check_scalar(form, size, scalar_sizes)?;
+    if !vector_sizes.contains(&size) {
+        return Err("unsupported element size".to_string());
+    }
+    let (rn, rm) = (simd_shape(operands, 1)?.0, simd_shape(operands, 2)?.0);
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
+        | (rm << 16) | (opcode << 11) | (1 << 10) | (rn << 5) | rd))
+}
+
+/// Float three-same, vector or scalar. Callers with a separate scalar
+/// instruction class (FADD, FMUL, ...) dispatch scalar operands elsewhere.
+/// Format: 0 Q U 01110 size_hi:sz 1 Rm opcode 1 Rn Rd
+pub(crate) fn encode_neon_float_three_same(operands: &[Operand], u_bit: u32, size_hi: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 3, 3)?;
+    let has_scalar = matches!((u_bit, size_hi, opcode),
+        (1, 1, 0b11010) | (0, 0, 0b11011) | (_, _, 0b11100 | 0b11101) | (0, _, 0b11111));
+    simd_check_scalar(form, size, if has_scalar { &[2, 3] } else { &[] })?;
+    let sz = simd_float_sz(size)?;
+    let (rn, rm) = (simd_shape(operands, 1)?.0, simd_shape(operands, 2)?.0);
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size_hi << 23) | (sz << 22) | (1 << 21)
+        | (rm << 16) | (opcode << 11) | (1 << 10) | (rn << 5) | rd))
+}
+
+/// Integer two-register misc, vector or scalar: ABS, NEG, SQABS, SUQADD, CLZ, ...
+/// Format: 0 Q U 01110 size 10000 opcode 10 Rn Rd
+pub(crate) fn encode_neon_two_misc(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 2)?;
+    let (scalar_sizes, max_size): (&[u32], u32) = match opcode {
+        0b00011 | 0b00111 => (&[0, 1, 2, 3], 3), // suqadd/usqadd, sqabs/sqneg
+        0b01011 => (&[3], 3),                    // abs, neg
+        0b00000 => (&[], 1),                     // rev32
+        0b00001 => (&[], 0),                     // rev16
+        _ => (&[], 2),
+    };
+    simd_check_scalar(form, size, scalar_sizes)?;
+    if size > max_size {
+        return Err("unsupported element size".to_string());
+    }
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// Float two-register misc, vector or scalar: FRECPE, FCVTNS, SCVTF, FNEG, ...
+/// Callers with a separate scalar instruction class dispatch scalars elsewhere.
+/// Format: 0 Q U 01110 size_hi:sz 10000 opcode 10 Rn Rd
+pub(crate) fn encode_neon_float_two_misc(operands: &[Operand], u_bit: u32, size_hi: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 2)?;
+    let sz = simd_float_sz(size)?;
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size_hi << 23) | (sz << 22) | (0b10000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// Integer compare with zero, vector or d-register: CMEQ/CMGE/... `Vd, Vn, #0`.
+pub(crate) fn encode_neon_cmp_zero(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+    simd_check_scalar(form, size, &[3])?;
+    if !matches!(operands[2], Operand::Imm(0)) {
+        return Err("compare with zero: expected #0".to_string());
+    }
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// Float compare with zero, vector or scalar: FCMEQ/FCMGE/... `Vd, Vn, #0.0`.
+pub(crate) fn encode_neon_float_cmp_zero(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+    let sz = simd_float_sz(size)?;
+    if !is_float_zero(operands.get(2)) {
+        return Err("float compare with zero: expected #0.0".to_string());
+    }
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (1 << 23) | (sz << 22) | (0b10000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// SADDLP/UADDLP/SADALP/UADALP. `size` is that of the source elements.
+pub(crate) fn encode_neon_pairwise_long(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, arr_d) = get_neon_reg(operands, 0)?;
+    let (rn, arr_n) = get_neon_reg(operands, 1)?;
+    let ok = matches!((arr_d.as_str(), arr_n.as_str()),
+        ("4h", "8b") | ("8h", "16b") | ("2s", "4h") | ("4s", "8h") | ("1d", "2s") | ("2d", "4s"));
+    if operands.len() != 2 || !ok {
+        return Err(format!("pairwise long: unsupported arrangements: {arr_d}, {arr_n}"));
+    }
+    let (q, size) = neon_arr_to_q_size(&arr_n)?;
+    Ok(EncodeResult::Word((q << 30) | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// Narrowing two-register misc: XTN (vector), SQXTN/UQXTN/SQXTUN (also scalar).
+pub(crate) fn encode_neon_two_misc_narrow(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
+    let (form, size) = simd_widening(operands, 1, 0, is_high)?;
+    if operands.len() != 2 || (form == SIMD_SCALAR && (u_bit, opcode) == (0, 0b10010)) {
+        return Err("invalid operands for narrowing instruction".to_string());
+    }
+    let (rd, rn) = (simd_shape(operands, 0)?.0, simd_shape(operands, 1)?.0);
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// Narrowing shift right: SHRN/RSHRN (vector), SQSHRN/UQSHRN/SQSHRUN and
+/// their rounding variants (also scalar).
+/// Format: 0 Q U 011110 immh:immb opcode 1 Rn Rd, immh:immb = 2*esize - shift
+pub(crate) fn encode_neon_shift_narrow(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
+    let (form, size) = simd_widening(operands, 1, 0, is_high)?;
+    if operands.len() != 3 || (form == SIMD_SCALAR && u_bit == 0 && opcode & 0b10 == 0) {
+        return Err("invalid operands for narrowing shift".to_string());
+    }
+    let (rd, rn) = (simd_shape(operands, 0)?.0, simd_shape(operands, 1)?.0);
+    let immhb = simd_right_shift(get_imm(operands, 2)?, size)?;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b011110 << 23) | (immhb << 16)
+        | (opcode << 11) | (1 << 10) | (rn << 5) | rd))
+}
+
+/// immh:immb for a right shift (or fixed-point fraction width) of 1..=esize.
+fn simd_right_shift(shift: i64, size: u32) -> Result<u32, String> {
+    let esize = 8i64 << size;
+    if !(1..=esize).contains(&shift) {
+        return Err(format!("shift {shift} out of range 1..={esize}"));
+    }
+    Ok((2 * esize - shift) as u32)
+}
+
+/// Shift right by immediate, vector or d-register: SSHR, USRA, SRSHR, SRI, ...
+/// Format: 0 Q U 011110 immh:immb opcode Rn Rd, with bit 10 part of `opcode`.
+pub(crate) fn encode_neon_shift_right(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+    simd_check_scalar(form, size, &[3])?;
+    let rn = simd_shape(operands, 1)?.0;
+    let immhb = simd_right_shift(get_imm(operands, 2)?, size)?;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b011110 << 23) | (immhb << 16)
+        | (opcode << 10) | (rn << 5) | rd))
+}
+
+/// Shift left by immediate, vector or scalar: SHL, SLI (d-register only),
+/// SQSHL, UQSHL, SQSHLU.
+/// Format: 0 Q U 011110 immh:immb opcode 1 Rn Rd, immh:immb = esize + shift
+pub(crate) fn encode_neon_shift_left_imm(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+    simd_check_scalar(form, size, if opcode == 0b01010 { &[3] } else { &[0, 1, 2, 3] })?;
+    let rn = simd_shape(operands, 1)?.0;
+    let shift = get_imm(operands, 2)?;
+    let esize = 8u32 << size;
+    if !(0..esize as i64).contains(&shift) {
+        return Err(format!("shift {} out of range 0..={}", shift, esize - 1));
+    }
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b011110 << 23) | ((esize + shift as u32) << 16)
+        | (opcode << 11) | (1 << 10) | (rn << 5) | rd))
+}
+
+/// Three-different long: `Vd.Ta, Vn.Tb, Vm.Tb`, and the scalar SQDMULL,
+/// SQDMLAL, SQDMLSL.
+/// Format: 0 Q U 01110 size 1 Rm opcode 00 Rn Rd
+///
+/// `opcode`: bits 15-12, `is_high`: true for the "2" variant (upper half)
+pub(crate) fn encode_neon_three_diff(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
+    let (form, size) = simd_widening(operands, 0, 1, is_high)?;
+    let saturating = matches!(opcode, 0b1001 | 0b1011 | 0b1101);
+    simd_check_scalar(form, size, if saturating { &[1, 2] } else { &[] })?;
+    let (rm, mform, msize) = simd_shape(operands, 2)?;
+    if operands.len() != 3 || (mform, msize) != (form, size) || (saturating && size == 0) {
+        return Err("invalid operands for long instruction".to_string());
+    }
+    let (rd, rn) = (simd_shape(operands, 0)?.0, simd_shape(operands, 1)?.0);
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
+        | (rm << 16) | (opcode << 12) | (rn << 5) | rd))
+}
+
+/// Three-different wide: SADDW/UADDW/SSUBW/USUBW `Vd.Ta, Vn.Ta, Vm.Tb`.
+pub(crate) fn encode_neon_three_diff_wide(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
+    let (form, size) = simd_widening(operands, 1, 2, is_high)?;
+    let (rd, _, _) = simd_same_shape(operands, 2, 3)?;
+    simd_check_scalar(form, size, &[])?;
+    let (rn, rm) = (simd_shape(operands, 1)?.0, simd_shape(operands, 2)?.0);
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01110 << 24) | (size << 22) | (1 << 21)
+        | (rm << 16) | (opcode << 12) | (rn << 5) | rd))
+}
+
+/// PMULL/PMULL2: `Vd.8h` from bytes or `Vd.1q` from doublewords.
+pub(crate) fn encode_neon_pmull(operands: &[Operand], is_pmull2: bool) -> Result<EncodeResult, String> {
+    let (rd, arr_d) = get_neon_reg(operands, 0)?;
+    if arr_d == "8h" {
+        return encode_neon_three_diff(operands, 0, 0b1110, is_pmull2);
+    }
+    let (rn, arr_n) = get_neon_reg(operands, 1)?;
+    let (rm, arr_m) = get_neon_reg(operands, 2)?;
+    let src = if is_pmull2 { "2d" } else { "1d" };
+    if operands.len() != 3 || arr_d != "1q" || arr_n != src || arr_m != src {
+        return Err(format!("pmull: unsupported arrangements: {arr_d}, {arr_n}, {arr_m}"));
+    }
+    Ok(EncodeResult::Word(((is_pmull2 as u32) << 30) | (0b01110 << 24) | (0b11 << 22) | (1 << 21)
+        | (rm << 16) | (0b1110 << 12) | (rn << 5) | rd))
+}
+
+/// L, M, Rm and H bits of a `Vm.<T>[index]` operand for elements of `size`.
+fn simd_lane(operand: Option<&Operand>, size: u32) -> Result<u32, String> {
+    let Some(Operand::RegLane { reg, elem_size, index }) = operand else {
+        return Err(format!("expected register lane, got {operand:?}"));
+    };
+    let rm = parse_reg_num(reg).ok_or_else(|| format!("invalid NEON register: {reg}"))?;
+    match (elem_size.as_str(), size, *index) {
+        // The index is H:L:M, which leaves four bits for Rm.
+        ("h", 1, i @ 0..=7) if rm < 16 => Ok(((i >> 2) << 11) | (((i >> 1) & 1) << 21) | ((i & 1) << 20) | (rm << 16)),
+        // The index is H:L, and M:Rm are five contiguous bits.
+        ("s", 2, i @ 0..=3) => Ok(((i >> 1) << 11) | ((i & 1) << 21) | (rm << 16)),
+        ("d", 3, i @ 0..=1) => Ok((i << 11) | (rm << 16)),
+        _ => Err(format!("invalid lane {reg}.{elem_size}[{index}]")),
+    }
+}
+
+/// By-element multiply: MUL/MLA/MLS (vector), SQDMULH/SQRDMULH (also scalar).
+/// Format: 0 Q U 01111 size L M Rm opcode H 0 Rn Rd
+pub(crate) fn encode_neon_elem(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+    simd_check_scalar(form, size, if matches!(opcode, 0b1100 | 0b1101) { &[1, 2] } else { &[] })?;
+    if size == 3 {
+        return Err("unsupported element size for by-element".to_string());
+    }
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01111 << 24) | (size << 22)
+        | simd_lane(operands.get(2), size)? | (opcode << 12) | (rn << 5) | rd))
+}
+
+/// By-element long multiply: SMULL, UMLAL, ... (vector), and SQDMULL,
+/// SQDMLAL, SQDMLSL (also scalar).
+pub(crate) fn encode_neon_elem_long(operands: &[Operand], u_bit: u32, opcode: u32, is_high: bool) -> Result<EncodeResult, String> {
+    let (form, size) = simd_widening(operands, 0, 1, is_high)?;
+    simd_check_scalar(form, size, if matches!(opcode, 0b0011 | 0b0111 | 0b1011) { &[1, 2] } else { &[] })?;
+    if operands.len() != 3 {
+        return Err("by-element long requires 3 operands".to_string());
+    }
+    let (rd, rn) = (simd_shape(operands, 0)?.0, simd_shape(operands, 1)?.0);
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01111 << 24) | (size << 22)
+        | simd_lane(operands.get(2), size)? | (opcode << 12) | (rn << 5) | rd))
+}
+
+/// Float by-element multiply, vector or scalar: FMUL, FMLA, FMLS, FMULX.
+pub(crate) fn encode_neon_float_elem(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+    let sz = simd_float_sz(size)?;
+    let rn = simd_shape(operands, 1)?.0;
+    Ok(EncodeResult::Word(form | (u_bit << 29) | (0b01111 << 24) | (1 << 23) | (sz << 22)
+        | simd_lane(operands.get(2), size)? | (opcode << 12) | (rn << 5) | rd))
+}
+
+/// Integer across-vector reductions: ADDV, SMAXV, UMAXV, SMINV, UMINV.
+/// Format: 0 Q U 01110 size 11000 opcode 10 Rn Rd
+pub(crate) fn encode_neon_across(operands: &[Operand], u_bit: u32, opcode: u32) -> Result<EncodeResult, String> {
+    let (rd, dform, dsize) = simd_shape(operands, 0)?;
+    let (rn, nform, nsize) = simd_shape(operands, 1)?;
+    let ok = operands.len() == 2 && dform == SIMD_SCALAR && nform != SIMD_SCALAR && dsize == nsize;
+    // .2s and .2d have no across-vector form.
+    if !ok || nsize == 3 || (nsize, nform) == (2, 0) {
+        return Err("across-vector: unsupported operands".to_string());
+    }
+    Ok(EncodeResult::Word(nform | (u_bit << 29) | (0b01110 << 24) | (nsize << 22) | (0b11000 << 17)
+        | (opcode << 12) | (0b10 << 10) | (rn << 5) | rd))
+}
+
+/// Conversions between floating point and fixed point with `#fbits`:
+/// SCVTF/UCVTF/FCVTZS/FCVTZU, vector, SIMD scalar, or with a general register.
+pub(crate) fn encode_fixed_point_convert(operands: &[Operand], u_bit: u32, to_float: bool) -> Result<EncodeResult, String> {
+    if operands.len() != 3 {
+        return Err("fixed-point conversion requires 3 operands".to_string());
+    }
+    let fbits = get_imm(operands, 2)?;
+    if is_simd_operand(operands, 0) && is_simd_operand(operands, 1) {
+        let (rd, form, size) = simd_same_shape(operands, 2, 3)?;
+        simd_float_sz(size)?;
+        let rn = simd_shape(operands, 1)?.0;
+        let opcode = if to_float { 0b11100 } else { 0b11111 };
+        return Ok(EncodeResult::Word(form | (u_bit << 29) | (0b011110 << 23) | (simd_right_shift(fbits, size)? << 16)
+            | (opcode << 11) | (1 << 10) | (rn << 5) | rd));
+    }
+    // sf 0011110 ftype 0 rmode opcode scale Rn Rd, scale = 64 - fbits
+    let (fp, gp) = if to_float { (0, 1) } else { (1, 0) };
+    let (fp_reg, form, size) = simd_shape(operands, fp)?;
+    let sz = simd_float_sz(size)?;
+    let (gp_reg, is_64) = get_reg(operands, gp)?;
+    if form != SIMD_SCALAR || !(1..=if is_64 { 64 } else { 32 }).contains(&fbits) {
+        return Err("invalid operands for fixed-point conversion".to_string());
+    }
+    let (rd, rn, op) = if to_float { (fp_reg, gp_reg, 0b00010) } else { (gp_reg, fp_reg, 0b11000) };
+    Ok(EncodeResult::Word(((is_64 as u32) << 31) | (0b11110 << 24) | (sz << 22) | ((op | u_bit) << 16)
+        | ((64 - fbits as u32) << 10) | (rn << 5) | rd))
+}
+
+/// FCVT{N,M,A,P,Z}{S,U}: to a vector or SIMD scalar, or to a general register.
+/// `size_hi`/`opcode` select the SIMD encoding, `rmode`/`gp_opcode` the other.
+pub(crate) fn encode_fcvt_to_int(operands: &[Operand], u_bit: u32, size_hi: u32, opcode: u32, rmode: u32, gp_opcode: u32) -> Result<EncodeResult, String> {
+    if is_simd_operand(operands, 0) {
+        encode_neon_float_two_misc(operands, u_bit, size_hi, opcode)
+    } else {
+        encode_fcvt_rounding(operands, rmode, gp_opcode | u_bit)
+    }
+}
+
+/// SCVTF/UCVTF of an integer: from a vector or SIMD scalar, or from a general
+/// register.
+pub(crate) fn encode_int_convert_to_float(operands: &[Operand], u_bit: u32) -> Result<EncodeResult, String> {
+    if operands.len() == 3 {
+        encode_fixed_point_convert(operands, u_bit, true)
+    } else if is_simd_operand(operands, 1) {
+        encode_neon_float_two_misc(operands, u_bit, 0, 0b11101)
+    } else {
+        encode_int_to_float(operands, u_bit == 0)
+    }
+}

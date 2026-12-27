@@ -382,6 +382,7 @@ impl Lowerer {
                     fields: Vec::new(),
                     size: 0,
                     align: 1,
+                    natural_align: 1,
                     is_union,
                     is_transparent_union: false,
                 };
@@ -398,6 +399,7 @@ impl Lowerer {
                 fields: Vec::new(),
                 size: 0,
                 align: 1,
+                natural_align: 1,
                 is_union,
                 is_transparent_union: false,
             };
@@ -534,7 +536,7 @@ impl type_builder::TypeConvertContext for Lowerer {
             if max_val <= 0xFF { CType::UChar }
             else if max_val <= 0xFFFF { CType::UShort }
             else { CType::UInt }
-        } else if min_val >= -128 && max_val <= 127 { CType::Char }
+        } else if min_val >= -128 && max_val <= 127 { CType::signed_byte() }
         else if min_val >= -32768 && max_val <= 32767 { CType::Short }
         else { CType::Int }
     }

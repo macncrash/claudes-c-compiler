@@ -30,6 +30,26 @@ fn init_fini_priority(name: &str) -> u64 {
     }
 }
 
+/// Put `.init_array[.N]` and `.fini_array[.N]` inputs into priority order.
+///
+/// For linkers that append section data while walking a list of inputs. Only the
+/// positions already held by each array are permuted, so every other input, and
+/// the order in which output sections are first seen, stays as it was. Equal
+/// priorities keep link order.
+pub fn sort_init_fini_inputs<'a, T: Copy>(inputs: &mut [T], name_of: impl Fn(T) -> &'a str) {
+    for base in [".init_array", ".fini_array"] {
+        let slots: Vec<usize> = (0..inputs.len()).filter(|&i| {
+            name_of(inputs[i]).strip_prefix(base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        }).collect();
+        let mut sorted: Vec<T> = slots.iter().map(|&i| inputs[i]).collect();
+        sorted.sort_by_key(|&input| init_fini_priority(name_of(input)));
+        for (slot, input) in slots.into_iter().zip(sorted) {
+            inputs[slot] = input;
+        }
+    }
+}
+
 /// Merge input sections from all objects into output sections.
 ///
 /// Groups input sections by mapped name (e.g., `.text.foo` -> `.text`),
@@ -237,6 +257,15 @@ mod tests {
                      ".init_array.+5", ".init_array.5x"] {
             assert_eq!(init_fini_priority(name), u64::MAX, "{name}");
         }
+    }
+
+    #[test]
+    fn sorting_inputs_moves_only_array_sections() {
+        let mut names = [".init_array", ".text", ".fini_array.20", ".init_array.1000",
+                         ".init_arrayx.1", ".fini_array.3", ".init_array.200", ".data.1"];
+        sort_init_fini_inputs(&mut names, |n| n);
+        assert_eq!(names, [".init_array.200", ".text", ".fini_array.3", ".init_array.1000",
+                           ".init_arrayx.1", ".fini_array.20", ".init_array", ".data.1"]);
     }
 
     #[test]

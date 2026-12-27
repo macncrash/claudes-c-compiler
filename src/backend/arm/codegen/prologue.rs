@@ -211,34 +211,20 @@ impl ArmCodegen {
 
             let config = self.call_abi_config_impl();
             let classification = crate::backend::call_abi::classify_params_full(func, &config);
-            let param_classes = classification.classes;
-            let mut named_gp = 0usize;
-            let mut named_fp = 0usize;
-            for (i, class) in param_classes.iter().enumerate() {
-                // On ARM64, the sret pointer goes in x8 (a dedicated register),
-                // NOT in x0-x7. Don't count it as consuming a GP argument register,
-                // otherwise va_start computes the wrong __gr_offs and skips the
-                // first variadic argument.
-                if self.state.uses_sret && i == 0 {
-                    continue;
-                }
-                named_gp += class.gp_reg_count();
-                match class {
-                    crate::backend::call_abi::ParamClass::FloatReg { .. }
-                    | crate::backend::call_abi::ParamClass::F128FpReg { .. } => named_fp += 1,
-                    crate::backend::call_abi::ParamClass::StructHfaReg { count, .. } => named_fp += count,
-                    _ => {}
-                }
-            }
-            self.va_named_gp_count = named_gp.min(8);
-            self.va_named_fp_count = named_fp.min(8);
+            // The registers va_start skips: up to the last one a named
+            // argument used, with those left empty by an even-register pair
+            // or by an argument that went to the stack (AAPCS64 NGRN, NSRN).
+            // The sret pointer has GP index 0 there but comes in x8.
+            let sret_shift = usize::from(self.state.uses_sret);
+            self.va_named_gp_count = classification.int_reg_idx.saturating_sub(sret_shift).min(8);
+            self.va_named_fp_count = classification.float_reg_idx.min(8);
             // Unnamed args start at the next 8-byte slot after the named ones
             // (which Apple arm64 packs, so their end need not be a slot boundary).
             self.va_named_stack_bytes = classification.total_stack_bytes.next_multiple_of(8);
         }
 
         // HFA return: the caller passes no sret pointer, so reserve the buffer
-        // here (up to four doubles); the param stores point x8 at it.
+        // here (up to four doubles, or quads on Linux); the param stores point x8 at it.
         self.hfa_ret = None;
         if func.uses_sret {
             if let Some(crate::common::types::RiscvFloatClass::Hfa { count, elem_size }) =
@@ -246,7 +232,7 @@ impl ArmCodegen {
             {
                 space = (space + 15) & !15;
                 self.hfa_ret = Some((count, elem_size, space));
-                space += 32;
+                space += (count * elem_size).max(32) as i64;
             }
         }
         self.hfa_ret_copies.clear();

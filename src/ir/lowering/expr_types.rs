@@ -1479,8 +1479,8 @@ impl Lowerer {
             Expr::FloatLiteral(_, _) => Some(CType::Double),
             Expr::FloatLiteralF32(_, _) => Some(CType::Float),
             Expr::FloatLiteralLongDouble(_, _, _) => Some(CType::LongDouble),
-            // Wide string literal L"..." has type wchar_t* (which is int* on all targets)
-            Expr::WideStringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::Int), AccessQuals::NONE)),
+            // Wide string literal L"..." has type wchar_t* (unsigned int* on Linux AArch64, int* elsewhere)
+            Expr::WideStringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::wchar_type()), AccessQuals::NONE)),
             // char16_t string literal u"..." has type char16_t* (which is unsigned short*)
             Expr::Char16StringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::UShort), AccessQuals::NONE)),
             Expr::FunctionCall(func, args, _) => {

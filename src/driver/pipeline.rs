@@ -229,6 +229,8 @@ pub struct Driver {
     /// Signed overflow wraps (-fwrapv), so optimizations may not assume it
     /// never happens (see passes::iv_widen).
     pub(super) fwrapv: bool,
+    /// -funsigned-char / -fsigned-char; None is the target's default.
+    pub(super) char_is_unsigned: Option<bool>,
     /// -fstrict-aliasing / -fno-strict-aliasing; by default on when
     /// optimizing (-O1 and up), as for GCC.
     pub(super) strict_aliasing: Option<bool>,
@@ -318,6 +320,7 @@ impl Driver {
             profile_generate: None,
             profile_use: None,
             fwrapv: false,
+            char_is_unsigned: None,
             strict_aliasing: None,
             fp_contract: true,
             regparm: 0,
@@ -333,6 +336,17 @@ impl Driver {
         !self.input_files.is_empty()
     }
 
+    /// Whether the target follows AAPCS64 as Linux does, not Apple's variant.
+    fn is_aarch64_linux(&self) -> bool {
+        self.target == Target::Aarch64 && !self.target.is_darwin()
+    }
+
+    /// Whether plain `char` is unsigned: as -funsigned-char / -fsigned-char
+    /// say, else by the target's ABI.
+    fn plain_char_is_unsigned(&self) -> bool {
+        self.char_is_unsigned.unwrap_or_else(|| self.is_aarch64_linux())
+    }
+
     /// Run the compiler pipeline.
     pub fn run(&self) -> Result<(), String> {
         if self.input_files.is_empty() {
@@ -346,6 +360,8 @@ impl Driver {
             matches!(self.target, Target::Aarch64 | Target::Riscv64)
         );
         crate::common::types::set_target_is_darwin(self.target.is_darwin());
+        crate::common::types::set_target_char_is_unsigned(self.plain_char_is_unsigned());
+        crate::common::types::set_target_unnamed_bitfields_align(self.is_aarch64_linux());
 
         match self.mode {
             CompileMode::PreprocessOnly => self.run_preprocess_only(),
@@ -818,6 +834,18 @@ impl Driver {
         if self.target.is_darwin() {
             use crate::backend::arm::darwin;
             preprocessor.set_darwin(darwin::sdk_include_dir(), darwin::clang_include_dir());
+        }
+        // The target's default is already in place; -fsigned-char and
+        // -funsigned-char override it. <limits.h> takes CHAR_MIN from this;
+        // the predefined CHAR_MIN and CHAR_MAX are those of a signed char.
+        match self.char_is_unsigned {
+            Some(true) => preprocessor.define_macro("__CHAR_UNSIGNED__", "1"),
+            Some(false) => preprocessor.undefine_macro("__CHAR_UNSIGNED__"),
+            None => {}
+        }
+        if self.plain_char_is_unsigned() {
+            preprocessor.define_macro("CHAR_MIN", "0");
+            preprocessor.define_macro("CHAR_MAX", "255");
         }
         // Apply RISC-V ABI/arch overrides from -mabi= and -march= flags.
         // These must come after set_target() which sets defaults for RV64GC/lp64d.

@@ -671,15 +671,20 @@ impl ElfWriter {
     /// For symbols defined in the same section, the PC-relative offset is computed and
     /// patched directly into the instruction (matching GAS behavior). For undefined or
     /// cross-section symbols, an external relocation is emitted.
+    ///
+    /// A weak symbol always keeps a relocation against its own name, even when it is
+    /// defined here: a strong definition in another object may replace it at link time.
     fn resolve_local_branches(&mut self) -> Result<(), String> {
         for reloc in &self.pending_branch_relocs {
             // "." means current address (branch to self)
             let (target_section, target_offset) = if reloc.symbol == "." {
                 (reloc.section.clone(), reloc.offset)
-            } else if let Some(label_info) = self.base.labels.get(&reloc.symbol) {
+            } else if let Some(label_info) = self.base.labels.get(&reloc.symbol)
+                .filter(|_| !self.base.weak_symbols.contains_key(&reloc.symbol))
+            {
                 label_info.clone()
             } else {
-                // Symbol not defined locally - emit as external relocation
+                // Symbol not defined locally, or weak - emit as external relocation
                 if let Some(section) = self.base.sections.get_mut(&reloc.section) {
                     section.relocs.push(ObjReloc {
                         offset: reloc.offset,
@@ -784,5 +789,52 @@ impl ElfWriter {
             force_rela: false,
         };
         self.base.write_elf(output_path, &config, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::parser::parse_asm;
+
+    type RelocEntry = (u64, u32, String, i64);
+
+    /// Assemble and return the words and (offset, type, symbol, addend) relocs of `section`.
+    fn assemble(asm: &str, section: &str) -> (Vec<u32>, Vec<RelocEntry>) {
+        let mut writer = ElfWriter::new();
+        writer.process_statements(&parse_asm(asm).unwrap()).unwrap();
+        let sec = &writer.base.sections[section];
+        let words = sec.data.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        let mut relocs: Vec<_> = sec.relocs.iter()
+            .map(|r| (r.offset, r.reloc_type, r.symbol_name.clone(), r.addend)).collect();
+        relocs.sort();
+        (words, relocs)
+    }
+
+    #[test]
+    fn branches_to_weak_symbols_keep_named_relocs() {
+        // .weak comes last: it must count wherever it appears.
+        let (words, relocs) = assemble(
+            ".text\nw:\nret\nbl w\nb w\ncbz x0, w\ntbz x0, #0, w\n.weak w\n", ".text");
+        let want: Vec<_> = [(4, 283), (8, 282), (12, 280), (16, 279)].iter()
+            .map(|&(off, ty)| (off, ty, "w".to_string(), 0)).collect();
+        assert_eq!(relocs, want);
+        // The displacement fields are left for the linker.
+        assert_eq!(&words[1..], &[0x9400_0000, 0x1400_0000, 0xb400_0000, 0x3600_0000]);
+    }
+
+    #[test]
+    fn cross_section_calls_to_weak_symbols_use_the_symbol() {
+        let asm = ".section .text.w,\"ax\",@progbits\nnop\nw:\nret\ns:\nret\n.weak w\n\
+                   .section .text.m,\"ax\",@progbits\nbl w\nbl s\n";
+        let (_, relocs) = assemble(asm, ".text.m");
+        assert_eq!(relocs, [(0, 283, "w".to_string(), 0), (4, 283, ".text.w".to_string(), 8)]);
+    }
+
+    #[test]
+    fn branches_to_other_local_definitions_are_resolved() {
+        let (words, relocs) = assemble(".text\n.globl g\ng:\nret\n.L1:\nbl g\nb .L1\n", ".text");
+        assert!(relocs.is_empty());
+        assert_eq!(&words[1..], &[0x97ff_ffff, 0x17ff_ffff]);
     }
 }

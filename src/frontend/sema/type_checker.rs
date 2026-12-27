@@ -38,7 +38,7 @@ use super::analysis::FunctionInfo;
 pub fn string_literal_array_ctype(expr: &Expr) -> Option<CType> {
     let (elem, len) = match expr {
         Expr::StringLiteral(s, _) => (CType::Char, s.chars().count()),
-        Expr::WideStringLiteral(s, _) => (CType::Int, s.chars().count()),
+        Expr::WideStringLiteral(s, _) => (CType::wchar_type(), s.chars().count()),
         Expr::Char16StringLiteral(s, _) => (CType::UShort, s.chars().count()),
         _ => return None,
     };
@@ -155,7 +155,7 @@ impl<'a> ExprTypeChecker<'a> {
             Expr::ImaginaryLiteralF32(_, _) => Some(CType::ComplexFloat),
             Expr::ImaginaryLiteralLongDouble(_, _, _) => Some(CType::ComplexLongDouble),
             Expr::StringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::Char), AccessQuals::NONE)),
-            Expr::WideStringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::Int), AccessQuals::NONE)),
+            Expr::WideStringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::wchar_type()), AccessQuals::NONE)),
             Expr::Char16StringLiteral(_, _) => Some(CType::Pointer(Box::new(CType::UShort), AccessQuals::NONE)),
 
             // Identifiers: look up in symbol table or enum constants
